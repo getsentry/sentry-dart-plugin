@@ -20,12 +20,13 @@ abstract class ConfigReader {
   factory ConfigReader() {
     YamlConfigReader? pubspecReader;
 
-    Log.info('Searching for pubspec.yaml or sentry.properties config...');
+    Log.current
+        .debug('Searching for pubspec.yaml or sentry.properties config...');
 
     final pubspec = getPubspec();
     final sentryConfig = pubspec['sentry'] as YamlMap?;
     if (sentryConfig != null) {
-      Log.info('Found config from pubspec.yaml');
+      Log.current.debug('Found config from pubspec.yaml');
       pubspecReader = YamlConfigReader(sentryConfig);
     }
 
@@ -33,7 +34,7 @@ abstract class ConfigReader {
 
     final propertiesFile = injector.get<FileSystem>().file("sentry.properties");
     if (propertiesFile.existsSync()) {
-      Log.info('Found config from sentry.properties');
+      Log.current.debug('Found config from sentry.properties');
       // Loads properties class via string as there are issues loading the file
       // from path if run in the test suite
       final properties =
@@ -42,7 +43,7 @@ abstract class ConfigReader {
     }
 
     if (pubspecReader == null && propertiesReader == null) {
-      Log.info(
+      Log.current.debug(
           'No file config found. Reading values from arguments or environment.');
       return NoOpConfigReader();
     } else {
@@ -53,12 +54,17 @@ abstract class ConfigReader {
   static dynamic getPubspec() {
     final file = injector.get<FileSystem>().file("pubspec.yaml");
     if (!file.existsSync()) {
-      Log.error("Pubspec not found: ${file.absolute.path}");
+      Log.current.error("Pubspec not found: ${file.absolute.path}");
       return {};
     }
     final pubspecString = file.readAsStringSync();
-    final pubspec = loadYaml(pubspecString);
-    return pubspec;
+    try {
+      return loadYaml(pubspecString);
+    } on YamlException catch (e) {
+      final line = e.span?.start.line;
+      throw ExitError(1,
+          'Invalid YAML in pubspec.yaml${line == null ? '' : ' at line ${line + 1}'}.');
+    }
   }
 }
 
@@ -66,7 +72,7 @@ extension Config on ConfigReader {
   T? get<T>(
       String name, String? deprecatedName, T? Function(String key) resolve) {
     if (deprecatedName != null && contains(deprecatedName)) {
-      Log.warn(
+      Log.current.warn(
           'Your config contains `$deprecatedName` which is deprecated. Consider switching to `$name`.');
     }
     if (contains(name)) {

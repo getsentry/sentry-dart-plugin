@@ -136,9 +136,14 @@ void main() async {
               ]));
           break;
         case 'web':
+          expect(
+              serverOutput,
+              anyElement(contains(
+                  'POST /api/0/organizations/sentry-sdks/artifactbundle/assemble/')));
           expect(pluginOutput,
               anyElement(contains('sourcemap at main.dart.js.map, debug id')));
-          expect(pluginOutput, anyElement(contains('☑ uploading source maps')));
+          expect(pluginOutput,
+              anyElement(contains('Web source maps: submitted build/web')));
           break;
         case 'web-legacy':
           expect(pluginOutput,
@@ -153,8 +158,9 @@ void main() async {
           platform == 'ipa' ||
           platform == 'apk' ||
           platform == 'appbundle') {
-        final hasSummary = pluginOutput.any(
-            (e) => e.contains('Dart symbol map upload summary: attempted='));
+        final hasSummary = pluginOutput
+            .any((e) => e.contains('Dart obfuscation map: submitted for '));
+        expect(debugSymbols, contains('obfuscation.map.json'));
         expect(hasSummary, isTrue,
             reason: 'Dart symbol map upload summary not found');
       }

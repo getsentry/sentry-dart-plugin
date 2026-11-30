@@ -44,7 +44,7 @@ void main() {
       expect(
         pm.commandLog[0],
         equals(
-          'mock-cli debug-files check --json ${debugFiles[0]}',
+          'mock-cli --log-level debug debug-files check --json ${debugFiles[0]}',
         ),
       );
       expect(
@@ -59,7 +59,7 @@ void main() {
       expect(
         pm.commandLog[2],
         equals(
-          'mock-cli debug-files check --json ${debugFiles[1]}',
+          'mock-cli --log-level debug debug-files check --json ${debugFiles[1]}',
         ),
       );
       expect(

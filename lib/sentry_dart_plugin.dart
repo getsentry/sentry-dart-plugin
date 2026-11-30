@@ -1,4 +1,7 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
+
+import 'src/cli/run.dart';
 
 import 'package:file/file.dart';
 import 'package:glob/glob.dart';
@@ -24,7 +27,10 @@ class SentryDartPlugin {
 
   /// Method responsible to load the configurations and upload the
   /// debug symbols and source maps
-  Future<int> run(List<String> cliArguments) async {
+  Future<int> run(List<String> cliArguments) =>
+      Log().run(() => _run(cliArguments));
+
+  Future<int> _run(List<String> cliArguments) async {
     _configuration = injector.get<Configuration>();
 
     try {
@@ -33,14 +39,18 @@ class SentryDartPlugin {
         return 1;
       }
 
+      final release = _release;
+      final dist = _dist;
+      final org = _configuration.org ?? Platform.environment['SENTRY_ORG'];
+      final project =
+          _configuration.project ?? Platform.environment['SENTRY_PROJECT'];
+      Log.current.result('Sentry release $release  ($org/$project)');
+
       if (_configuration.uploadDebugSymbols) {
         await _executeCliForDebugSymbols();
       } else {
-        Log.info('uploadNativeSymbols is disabled.');
+        Log.current.info('Debug symbol uploads disabled.');
       }
-
-      final release = _release;
-      final dist = _dist;
 
       await _executeNewRelease(release);
 
@@ -51,29 +61,31 @@ class SentryDartPlugin {
           await _executeCliForSourceMaps(release: release, dist: dist);
         }
       } else {
-        Log.info('uploadSourceMaps is disabled.');
+        Log.current.info('Web source map uploads disabled.');
       }
 
       if (_configuration.commits.toLowerCase() != 'false') {
         await _executeSetCommits(release);
+        Log.current.result('Commit association completed.');
       } else {
-        Log.info('Commit integration is disabled.');
+        Log.current.info('Commit association disabled.');
       }
 
       if (_configuration.finalizeRelease) {
         await _executeFinalizeRelease(release);
+        Log.current.result('Release finalized${Log.current.outcome}: $release');
       } else {
-        Log.info('Release finalization is disabled.');
+        Log.current.result('Release left open${Log.current.outcome}: $release');
       }
     } on ExitError catch (e) {
+      Log.current.error(e.message);
       return e.code;
     }
     return 0;
   }
 
   Future<void> _executeCliForDebugSymbols() async {
-    const taskName = 'uploading debug symbols';
-    Log.startingTask(taskName);
+    final submitted = <String>[];
 
     List<String> params = [];
 
@@ -87,7 +99,7 @@ class SentryDartPlugin {
     if (_configuration.uploadSources) {
       params.add('--include-sources');
     } else {
-      Log.info('includeSources is disabled, not uploading sources.');
+      Log.current.debug('includeSources is disabled, not uploading sources.');
     }
 
     _addWait(params);
@@ -95,19 +107,37 @@ class SentryDartPlugin {
     final fs = injector.get<FileSystem>();
     final debugSymbolPaths =
         enumerateDebugSearchRoots(fs: fs, config: _configuration);
+    Future<void> submit(String path) async {
+      final outcome = await _executeAndLog(
+          'Debug symbol upload for $path', [...params, path]);
+      if (outcome == CliOutcome.completed) submitted.add(path);
+    }
+
     await for (final path in debugSymbolPaths) {
       if (await fs.directory(path).exists() || await fs.file(path).exists()) {
-        await _executeAndLog('Failed to upload symbols', [...params, path]);
+        await submit(path);
       }
     }
 
     for (final path in await _enumerateSymbolFiles()) {
-      await _executeAndLog('Failed to upload symbols', [...params, path]);
+      await submit(path);
     }
 
+    if (submitted.isEmpty) {
+      final message = 'Debug symbols skipped: no inputs found in '
+          '${_configuration.symbolsFolder} or ${_configuration.buildFilesFolder}.';
+      if (_configuration.debugSymbolsRequested) {
+        Log.current.warn(message);
+      } else {
+        Log.current.info(message);
+      }
+    } else {
+      final inputs = submitted.length == 1
+          ? submitted.single
+          : '${submitted.length} input paths';
+      Log.current.result('Debug symbols: submitted $inputs to sentry-cli.');
+    }
     await _tryUploadDartSymbolMap();
-
-    Log.taskCompleted(taskName);
   }
 
   Future<Set<String>> _enumerateSymbolFiles() async {
@@ -155,26 +185,23 @@ class SentryDartPlugin {
   /// Upload Dart symbol map(s) if configured.
   /// This is needed to symbolicate Flutter issue titles for obfuscated builds.
   Future<void> _tryUploadDartSymbolMap() async {
-    const taskName = 'uploading Dart symbol map(s)';
-    Log.startingTask(taskName);
-
     try {
       final fs = injector.get<FileSystem>();
       await uploadDartSymbolMap(fs: fs, config: _configuration);
     } catch (e) {
-      Log.error('Dart symbol map upload failed: $e');
-    } finally {
-      Log.taskCompleted(taskName);
+      Log.current.failedUploads++;
+      Log.current
+          .error('$e\nContinuing release without this Dart obfuscation map.');
     }
   }
 
   Future<void> _executeNewRelease(String release) async {
-    await _executeAndLog('Failed to create a new release',
-        [..._releasesCliParams(), 'new', release]);
+    await _executeAndLog(
+        'Create release $release', [..._releasesCliParams(), 'new', release]);
   }
 
   Future<void> _executeFinalizeRelease(String release) async {
-    await _executeAndLog('Failed to finalize the new release',
+    await _executeAndLog('Finalize release $release',
         [..._releasesCliParams(), 'finalize', release]);
   }
 
@@ -196,7 +223,7 @@ class SentryDartPlugin {
       params.add('--ignore-missing');
     }
 
-    await _executeAndLog('Failed to set commits', params);
+    await _executeAndLog('Associate commits with $release', params);
   }
 
   /// Returns every file inside [_configuration.webBuildFilesFolder] whose
@@ -213,10 +240,6 @@ class SentryDartPlugin {
 
     // Fast-fail if the directory doesn’t exist.
     if (!await webDir.exists()) {
-      Log.warn(
-        'Web build directory "${_configuration.webBuildFilesFolder}" does not exist, '
-        'skipping $extension enumeration.',
-      );
       return <T>[];
     }
 
@@ -243,7 +266,8 @@ class SentryDartPlugin {
       if (!shouldIgnore(path, relative)) {
         results.add(builder(entity));
       } else {
-        Log.info('Ignoring $relative (matched ignore_web_source_paths)');
+        Log.current
+            .debug('Ignoring $relative (matched ignore_web_source_paths)');
       }
     }
 
@@ -262,6 +286,9 @@ class SentryDartPlugin {
 
   Future<bool> _injectDebugIds() async {
     List<String> params = [];
+    if (_configuration.logLevel != null) {
+      params.addAll(['--log-level', _configuration.logLevel!]);
+    }
     params.add('sourcemaps');
 
     // There is currently a sentry-cli bug that mutates the Flutter Web source map
@@ -280,10 +307,12 @@ class SentryDartPlugin {
 
     params.addAll(_baseCliParams());
 
-    return await _executeAndLog('Failed to inject debug ids', params);
+    await _executeAndLog(
+        'Inject debug IDs in ${_configuration.webBuildFilesFolder}', params);
+    return true;
   }
 
-  Future<void> _uploadSourceMaps(
+  Future<CliOutcome> _uploadSourceMaps(
       {required String release, required String? dist}) async {
     List<String> params = [];
 
@@ -308,7 +337,7 @@ class SentryDartPlugin {
     final prefixesToStrip = await _extractPrefixesToStrip(sourceMapFiles);
 
     if (prefixesToStrip.isEmpty) {
-      Log.info('No prefixes to strip found in source maps.');
+      Log.current.debug('No prefixes to strip found in source maps.');
     }
 
     for (final prefix in prefixesToStrip) {
@@ -333,7 +362,9 @@ class SentryDartPlugin {
 
     params.addAll(_baseCliParams());
 
-    await _executeAndLog('Failed to sources files', params);
+    return _executeAndLog(
+        'Upload web source maps from ${_configuration.webBuildFilesFolder}',
+        params);
   }
 
   /// Extracts and returns a list of path prefixes to strip from source maps.
@@ -355,14 +386,14 @@ class SentryDartPlugin {
         final content = await sourceMapFile.readAsString();
         sourceMap = jsonDecode(content) as Map<String, dynamic>;
       } catch (e) {
-        Log.warn(
+        Log.current.warn(
             'Prefix Extraction: could not decode source map file ${sourceMapFile.path}');
         continue;
       }
 
       final sources = sourceMap['sources'];
       if (sources is! List) {
-        Log.info(
+        Log.current.debug(
             'Prefix Extraction: no sources found in source map file ${sourceMapFile.path}');
         continue;
       }
@@ -431,9 +462,6 @@ class SentryDartPlugin {
       _addOrgAndProject(params);
     }
 
-    const taskName = 'uploading source maps';
-    Log.startingTask(taskName);
-
     final params = <String>[];
     _setUrlAndTokenAndLog(params);
 
@@ -452,7 +480,10 @@ class SentryDartPlugin {
     _addWait(releaseJsFilesParams);
     _addUrlPrefix(releaseJsFilesParams);
 
-    await _executeAndLog('Failed to upload source maps', releaseJsFilesParams);
+    final outcome = await _executeAndLog(
+        'Upload web source maps from ${_configuration.webBuildFilesFolder}',
+        releaseJsFilesParams);
+    _reportWebUpload(outcome);
 
     if (_configuration.uploadSources) {
       // upload source files (dart)
@@ -469,33 +500,46 @@ class SentryDartPlugin {
 
       _addWait(releaseDartFilesParams);
 
-      await _executeAndLog(
-          'Failed to upload source files', releaseDartFilesParams);
+      final sourceOutcome = await _executeAndLog(
+          'Upload Dart sources from lib', releaseDartFilesParams);
+      if (sourceOutcome == CliOutcome.noFiles) {
+        Log.current
+            .warn('Dart sources skipped: sentry-cli found no files in lib.');
+      } else {
+        Log.current.result('Dart sources: submitted lib for processing.');
+      }
     }
-
-    Log.taskCompleted(taskName);
   }
 
   Future<void> _executeCliForSourceMaps(
       {required String release, required String? dist}) async {
-    const taskName = 'uploading source maps';
-    Log.startingTask(taskName);
-
     final debugIdInjectionSucceeded = await _injectDebugIds();
     if (debugIdInjectionSucceeded) {
-      await _uploadSourceMaps(release: release, dist: dist);
+      _reportWebUpload(await _uploadSourceMaps(release: release, dist: dist));
     } else {
-      Log.warn('Skipping source maps upload. Could not inject debug ids.');
+      final directory = _configuration.webBuildFilesFolder;
+      final exists =
+          await injector.get<FileSystem>().directory(directory).exists();
+      final reason =
+          exists ? 'no matching JavaScript files' : 'directory does not exist';
+      Log.current.warn('Web source maps skipped: $directory ($reason).');
     }
+  }
 
-    Log.taskCompleted(taskName);
+  void _reportWebUpload(CliOutcome outcome) {
+    final path = _configuration.webBuildFilesFolder;
+    if (outcome == CliOutcome.noFiles) {
+      Log.current
+          .warn('Web source maps skipped: sentry-cli found no files in $path.');
+    } else {
+      Log.current.result('Web source maps: submitted $path for processing.');
+    }
   }
 
   void _addUrlPrefix(List<String> releaseDartFilesParams) {
     if (_configuration.urlPrefix != null) {
       if (!_configuration.urlPrefix!.startsWith("~")) {
-        Log.error(
-            'urlPrefix must start with ~, please update the configuration.');
+        Log.current.warn('Ignoring url_prefix: the value must start with ~.');
         return;
       }
       releaseDartFilesParams.add('--url-prefix');
@@ -520,31 +564,10 @@ class SentryDartPlugin {
     }
   }
 
-  Future<bool> _executeAndLog(String errorMessage, List<String> params) async {
-    int? exitCode;
-
-    try {
-      final process = await injector
-          .get<ProcessManager>()
-          .start([_configuration.cliPath!, ...params]);
-
-      process.stdout.transform(utf8.decoder).listen((data) {
-        Log.info(data.trim());
-      });
-
-      process.stderr.transform(utf8.decoder).listen((data) {
-        Log.error(data.trim());
-      });
-
-      exitCode = await process.exitCode;
-    } on Exception catch (exception) {
-      Log.error('$errorMessage: \n$exception');
-      return false;
-    }
-
-    Log.processExitCode(exitCode);
-    return exitCode == 0;
-  }
+  Future<CliOutcome> _executeAndLog(String operation, List<String> params) =>
+      runCli(
+          injector.get<ProcessManager>(), [_configuration.cliPath!, ...params],
+          operation: operation);
 
   String get _release {
     final configRelease = _configuration.release ?? "";

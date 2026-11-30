@@ -1,0 +1,181 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:file/file.dart';
+import 'package:file/memory.dart';
+import 'package:process/process.dart';
+import 'package:sentry_dart_plugin/sentry_dart_plugin.dart';
+import 'package:sentry_dart_plugin/src/cli/setup.dart';
+import 'package:sentry_dart_plugin/src/utils/injector.dart';
+import 'package:test/test.dart';
+
+import 'dart_symbol_map_uploader_test.dart' as child;
+import 'plugin_test.dart' show MockCLI;
+
+void main() {
+  final plugin = SentryDartPlugin();
+  late FileSystem fs;
+  late child.MockProcessManager processes;
+  late _Capture output;
+  late _Capture errors;
+
+  Future<int> run({String? level, List<String> options = const []}) =>
+      IOOverrides.runZoned(
+        () => plugin.run([
+          if (level != null) '--sentry-define=log_level=$level',
+          ...options.map((value) => '--sentry-define=$value'),
+        ]),
+        stdout: () => output,
+        stderr: () => errors,
+      );
+
+  setUp(() {
+    fs = MemoryFileSystem.test();
+    fs.file('pubspec.yaml').writeAsStringSync('''
+name: demo
+version: 1.0.0
+sentry:
+  org: org
+  project: project
+  auth_token: fixture-secret
+  upload_debug_symbols: false
+  upload_source_maps: true
+  commits: false
+''');
+    fs.file('build/web/app.js').createSync(recursive: true);
+    processes = child.MockProcessManager();
+    injector.registerSingleton<ProcessManager>(() => processes, override: true);
+    injector.registerSingleton<FileSystem>(() => fs, override: true);
+    injector.registerSingleton<CLISetup>(() => MockCLI(), override: true);
+    output = _Capture();
+    errors = _Capture();
+  });
+
+  for (final level in [null, 'error', 'warn', 'info', 'debug', 'trace']) {
+    test('clean web upload at ${level ?? "default"} level', () async {
+      expect(await run(level: level), 0);
+      expect(errors.lines, isEmpty);
+      if (level == 'error' || level == 'warn') {
+        expect(output.lines, isEmpty);
+        return;
+      }
+      expect(output.lines,
+          contains('Web source maps: submitted build/web for processing.'));
+      expect(output.lines.last, 'Release finalized: demo@1.0.0');
+      if (level == null) expect(output.lines.length, 3);
+      expect(output.lines.join(), isNot(contains('fixture-secret')));
+      expect(output.lines.join(), isNot(matches(r'[\r\x1b]')));
+      expect(output.lines.any((line) => line.startsWith('Running ')),
+          level == 'debug' || level == 'trace');
+    });
+  }
+
+  test('missing web inputs warn once and release finalization still runs',
+      () async {
+    expect(await run(options: ['web_build_path=missing']), 0);
+    expect(errors.lines, [
+      'Warning: Web source maps skipped: build/missing (directory does not exist).'
+    ]);
+    expect(output.lines.last, 'Release finalized with 1 warning: demo@1.0.0');
+    expect(output.lines.join(), isNot(contains('submitted')));
+    output.lines.clear();
+    errors.lines.clear();
+    expect(await run(level: 'error', options: ['web_build_path=missing']), 0);
+    expect(output.lines, isEmpty);
+    expect(errors.lines, isEmpty);
+  });
+
+  test(
+      'fatal upload drains diagnostics, preserves exit code and skips finalization',
+      () async {
+    processes.handleStart = (args) async => args.contains('upload')
+        ? child.MockProcess(17,
+            stderrText: 'error: denied fixture-secret',
+            stderrDelay: const Duration(milliseconds: 10))
+        : child.MockProcess(0);
+    expect(await run(level: 'error'), 17);
+    expect(output.lines, isEmpty);
+    expect(
+        errors.lines.single,
+        contains(
+            'Upload web source maps from build/web failed (sentry-cli exit 17).\n  denied [REDACTED]'));
+    expect(processes.commandLog.join(), isNot(contains('finalize')));
+  });
+
+  test(
+      'an empty native search root reports one skip, including when the CLI succeeds',
+      () async {
+    fs.directory('build/app/outputs').createSync(recursive: true);
+    processes.handleStart = (args) async => args.contains('debug-files')
+        ? child.MockProcess(0,
+            stdoutText:
+                '> Found 0 debug information files\n> No debug information files found\n')
+        : child.MockProcess(0);
+    expect(await run(options: ['upload_debug_symbols=true']), 0);
+    expect(errors.lines.single, startsWith('Warning: Debug symbols skipped:'));
+    expect(output.lines.join(), isNot(contains('Debug symbols: submitted')));
+  });
+
+  test('failed optional map does not mark the map as submitted', () async {
+    fs.file('symbols/app.android-arm64.symbols').createSync(recursive: true);
+    fs.file('map.json').writeAsStringSync('[]');
+    processes.handleStart = (args) async {
+      if (args.contains('dart-symbol-map')) {
+        return child.MockProcess(1, stderrText: 'error: invalid map');
+      }
+      if (args.contains('--json')) {
+        return child.MockProcess(0,
+            stdoutText: '{"variants":[{"debug_id":"123"}]}');
+      }
+      return child.MockProcess(0);
+    };
+    expect(
+        await run(options: [
+          'upload_debug_symbols=true',
+          'symbols_path=symbols',
+          'dart_symbol_map_path=map.json'
+        ]),
+        0);
+    expect(errors.lines.join(), contains('invalid map'));
+    expect(output.lines.last, contains('with 1 failed upload'));
+    expect(output.lines.join(),
+        isNot(contains('Dart obfuscation map: submitted')));
+  });
+
+  test(
+      'recognizes child report warnings split across chunks and keeps diagnostic streams neutral',
+      () async {
+    processes.handleStart = (args) async =>
+        args.contains('upload') ? _SplitOutput() : child.MockProcess(0);
+    expect(await run(level: 'debug'), 0);
+    expect(errors.lines, ['Warning: missing reference in app.js']);
+    expect(output.lines, contains('  INFO    detail from sentry-cli'));
+    expect(output.lines, contains('  Authorization: [REDACTED]'));
+    expect(output.lines.join(), isNot(contains('abcdef')));
+  });
+}
+
+class _SplitOutput extends child.MockProcess {
+  _SplitOutput()
+      : super(0,
+            stderrText:
+                '  INFO    detail from sentry-cli\n  Authorization: Bearer abcdef***\n');
+  @override
+  Stream<List<int>> get stdout => Stream.fromIterable([
+        '   - warn',
+        'ing: missing reference in app.js\r',
+        '\n'
+      ].map(utf8.encode));
+}
+
+class _Capture implements Stdout {
+  final lines = <String>[];
+  @override
+  bool get hasTerminal => false;
+  @override
+  bool get supportsAnsiEscapes => false;
+  @override
+  void writeln([Object? obj = '']) => lines.add(obj.toString());
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}

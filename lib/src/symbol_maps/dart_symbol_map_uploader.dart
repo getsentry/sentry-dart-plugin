@@ -5,6 +5,7 @@ import 'package:process/process.dart';
 import 'package:sentry_dart_plugin/src/utils/sentry_cli_args.dart';
 
 import '../configuration.dart';
+import '../cli/run.dart';
 import '../utils/injector.dart';
 import '../utils/log.dart';
 
@@ -42,37 +43,36 @@ class DartSymbolMapUploader {
   }) async {
     final cliPath = config.cliPath;
     if (cliPath == null) {
-      Log.warn('Skipping Dart symbol map uploads: no CLI path provided.');
+      Log.current
+          .warn('Skipping Dart symbol map uploads: no CLI path provided.');
       return;
     }
 
     final ProcessManager processManager = injector.get<ProcessManager>();
 
-    int attempted = 0;
     int succeeded = 0;
-    int failed = 0;
 
     try {
       for (final String debugFilePath in debugFilePaths) {
-        attempted++;
-
         final String? debugId = await _fetchDebugId(
           processManager: processManager,
           cliPath: cliPath,
+          logLevel: config.logLevel,
           debugFilePath: debugFilePath,
         );
         if (debugId != null && debugId.isNotEmpty) {
           await _updateDebugIdMarkerInMapFile(symbolMapPath, debugId);
-          Log.info('Resolved debug id "$debugId" for "$debugFilePath".');
+          Log.current
+              .debug('Resolved debug id "$debugId" for "$debugFilePath".');
         } else {
           // Clear any marker left by a previous iteration so this upload cannot
           // be associated with the wrong debug file if debug-id lookup fails.
           await _updateDebugIdMarkerInMapFile(symbolMapPath, null);
-          Log.warn(
+          Log.current.warn(
               'Could not resolve debug id for "$debugFilePath". Proceeding without map modification.');
         }
 
-        Log.info(
+        Log.current.debug(
             "Uploading Dart symbol map '$symbolMapPath' paired with '$debugFilePath'");
 
         final args = [
@@ -84,76 +84,19 @@ class DartSymbolMapUploader {
           debugFilePath,
         ];
 
-        final int exitCode = await _startAndForward(
-          processManager: processManager,
-          cliPath: cliPath,
-          args: args,
-          environment: _environmentForDartSymbolMapUpload(config),
-          errorContext: 'Failed to upload Dart symbol map for $debugFilePath',
-        );
-
-        final String debugIdSuffix = debugId != null && debugId.isNotEmpty
-            ? ' with debug id "$debugId"'
-            : '';
-        if (exitCode == 0) {
-          succeeded++;
-          Log.info(
-              'Dart symbol map upload succeeded for "$debugFilePath"$debugIdSuffix.');
-        } else {
-          failed++;
-          Log.warn(
-              'Dart symbol map upload failed for "$debugFilePath"$debugIdSuffix.');
-        }
-
-        // Propagate non-zero exit code consistently with the plugin behavior.
-        Log.processExitCode(exitCode);
+        await runCli(processManager, [cliPath, ...args],
+            environment: _environmentForDartSymbolMapUpload(config),
+            operation:
+                'Upload Dart obfuscation map ${File(symbolMapPath).uri.pathSegments.last} for ${File(debugFilePath).uri.pathSegments.last}');
+        succeeded++;
       }
     } finally {
       // The marker is only an upload-time checksum discriminator. Remove it so
       // the user-provided obfuscation map is not left modified after the run.
       await _updateDebugIdMarkerInMapFile(symbolMapPath, null);
-      Log.info(
-          'Dart symbol map upload summary: attempted=$attempted, succeeded=$succeeded, failed=$failed');
     }
-  }
-
-  /// Starts the process and forwards stdout/stderr to [Log]. Returns exit code.
-  static Future<int> _startAndForward({
-    required ProcessManager processManager,
-    required String cliPath,
-    required List<String> args,
-    Map<String, String>? environment,
-    required String errorContext,
-  }) async {
-    int exitCode;
-    try {
-      final Process process = await processManager.start(
-        [cliPath, ...args],
-        environment: environment,
-      );
-
-      final Future<void> stdoutDone =
-          process.stdout.transform(utf8.decoder).forEach((String data) {
-        final String trimmed = data.trim();
-        if (trimmed.isNotEmpty) {
-          Log.info(trimmed);
-        }
-      });
-      final Future<void> stderrDone =
-          process.stderr.transform(utf8.decoder).forEach((String data) {
-        final String trimmed = data.trim();
-        if (trimmed.isNotEmpty) {
-          Log.error(trimmed);
-        }
-      });
-
-      exitCode = await process.exitCode;
-      await Future.wait(<Future<void>>[stdoutDone, stderrDone]);
-    } on Exception catch (exception) {
-      Log.error('$errorContext: \n$exception');
-      return 1;
-    }
-    return exitCode;
+    Log.current.result(
+        'Dart obfuscation map: submitted for $succeeded debug ${succeeded == 1 ? 'file' : 'files'}.');
   }
 
   static Map<String, String>? _environmentForDartSymbolMapUpload(
@@ -173,41 +116,33 @@ class DartSymbolMapUploader {
     required ProcessManager processManager,
     required String cliPath,
     required String debugFilePath,
+    required String? logLevel,
   }) async {
     try {
-      final Process process = await processManager.start([
-        cliPath,
-        'debug-files',
-        'check',
-        '--json',
-        debugFilePath,
-      ]);
-
-      final StringBuffer stdoutBuffer = StringBuffer();
-      final StringBuffer stderrBuffer = StringBuffer();
-
-      final Future<void> stdoutDone =
-          process.stdout.transform(utf8.decoder).forEach(stdoutBuffer.write);
-      final Future<void> stderrDone =
-          process.stderr.transform(utf8.decoder).forEach(stderrBuffer.write);
-
-      final int code = await process.exitCode;
-      await Future.wait(<Future<void>>[stdoutDone, stderrDone]);
-      if (code != 0) {
-        Log.warn(
-            'Failed to fetch debug id for "$debugFilePath" (exit=$code): ${stderrBuffer.toString().trim()}');
-        return null;
-      }
-
+      final stdoutBuffer = StringBuffer();
+      await runCli(
+          processManager,
+          [
+            cliPath,
+            if (logLevel != null) ...['--log-level', logLevel],
+            'debug-files',
+            'check',
+            '--json',
+            debugFilePath,
+          ],
+          operation: 'Read debug ID for $debugFilePath',
+          jsonOutput: stdoutBuffer);
       final String output = stdoutBuffer.toString().trim();
       if (output.isEmpty) {
-        Log.warn('Empty output when fetching debug id for "$debugFilePath"');
+        Log.current
+            .warn('Empty output when fetching debug id for "$debugFilePath"');
         return null;
       }
 
       final dynamic decoded = jsonDecode(output);
       if (decoded is! Map<String, dynamic>) {
-        Log.warn('Unexpected JSON when fetching debug id for "$debugFilePath"');
+        Log.current.warn(
+            'Unexpected JSON when fetching debug id for "$debugFilePath"');
         return null;
       }
 
@@ -219,10 +154,10 @@ class DartSymbolMapUploader {
         }
       }
 
-      Log.warn('No debug id found in variants for "$debugFilePath"');
+      Log.current.warn('No debug id found in variants for "$debugFilePath"');
       return null;
     } catch (e) {
-      Log.warn('Exception while fetching debug id for "$debugFilePath": $e');
+      Log.current.debug('Debug ID lookup: $e');
       return null;
     }
   }
@@ -241,7 +176,7 @@ class DartSymbolMapUploader {
       final File file = File(mapPath);
       if (!await file.exists()) {
         if (debugId != null) {
-          Log.warn(
+          Log.current.warn(
               "Cannot modify Dart symbol map: file does not exist at '$mapPath'.");
         }
         return;
@@ -250,7 +185,7 @@ class DartSymbolMapUploader {
       final String raw = await file.readAsString();
       final dynamic decoded = jsonDecode(raw);
       if (decoded is! List) {
-        Log.warn(
+        Log.current.warn(
             'Cannot modify Dart symbol map: top-level JSON is not an array.');
         return;
       }
@@ -282,7 +217,7 @@ class DartSymbolMapUploader {
 
       await file.writeAsString(jsonEncode(updated));
     } catch (e) {
-      Log.warn('Failed to modify Dart symbol map before upload: $e');
+      Log.current.warn('Failed to modify Dart symbol map before upload: $e');
     }
   }
 }

@@ -9,3 +9,20 @@ A Dart Build Plugin that uploads debug symbols for Android, iOS/macOS and source
 ## Installation and Usage
 
 Please refer to [Sentry Dart Plugin's documentation page](https://docs.sentry.io/platforms/dart/guides/flutter/debug-symbols/).
+
+## Terminal output
+
+By default the plugin prints the release, artifact submissions, and final release status to stdout. Warnings and failures go to stderr. Redirected output uses plain lines, so the same messages work in CI.
+
+| `log_level` | Output |
+| --- | --- |
+| Unset | Release and artifact results, warnings, and failures |
+| `error` | Failed operations, including best-effort uploads |
+| `warn` | Errors and warnings, including requested uploads skipped for missing inputs |
+| `info` | Default output plus configuration decisions and skipped optional steps |
+| `debug` | Detailed plugin and sentry-cli diagnostics, including sanitized commands |
+| `trace` | Debug output plus sentry-cli trace diagnostics |
+
+Set `SENTRY_LOG_LEVEL` in CI or pass `--sentry-define=log_level=debug` to the plugin. The environment takes precedence over command-line and file configuration. With no explicit level, sentry-cli keeps its own default.
+
+A missing input can skip an upload while the release continues. A failed optional Dart obfuscation-map upload is reported on stderr and the release continues. A fatal sentry-cli failure returns the child's exit code.
