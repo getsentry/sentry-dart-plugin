@@ -25,4 +25,4 @@ By default the plugin prints the release, artifact upload outcomes, and final re
 
 Set `SENTRY_LOG_LEVEL` in CI or pass `--sentry-define=log_level=debug` to the plugin. The environment takes precedence over command-line and file configuration. With no explicit level, sentry-cli keeps its own default.
 
-A missing input can skip an upload while the release continues. A failed optional Dart obfuscation-map upload is reported on stderr and the release continues. A fatal sentry-cli failure returns the child's exit code.
+A missing input can skip an upload while the release continues. A failed optional Dart obfuscation-map upload is reported on stderr and the release continues. A fatal sentry-cli failure returns the child's exit code. When an operation fails, stderr includes the cause reported by sentry-cli when available. At lower verbosity, the plugin prints one reminder to rerun with `SENTRY_LOG_LEVEL=debug`.

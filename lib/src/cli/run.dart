@@ -20,6 +20,63 @@ enum CliOutcome {
   final String description;
 }
 
+class CliFailure extends ExitError {
+  CliFailure(super.code, super.message);
+}
+
+// Keep the explicit error and its indented cause chain independently of later
+// progress messages. Older CLI versions can also fail with plain text.
+class _CliDiagnostics {
+  static final _logRecord = RegExp(r'^\s*(?:DEBUG|TRACE|INFO)\s+');
+  static final _error = RegExp(r'^error:\s*', caseSensitive: false);
+  final error = <String>[];
+  final tail = ListQueue<String>();
+  bool _inError = false;
+
+  void add(String line) {
+    final text = line.trim();
+    if (text.isEmpty) return;
+    if (_logRecord.hasMatch(line) ||
+        text.startsWith('Add --log-level=') ||
+        text.startsWith('Please attach the full debug log')) {
+      _inError = false;
+      return;
+    }
+    final clipped = text.length > 500 ? '${text.substring(0, 500)}…' : text;
+    if (tail.length == 8) tail.removeFirst();
+    tail.add(clipped);
+
+    if (_error.hasMatch(text)) {
+      error.clear();
+      error.add(clipped.replaceFirst(_error, ''));
+      _inError = true;
+    } else if (_inError &&
+        (text == 'Caused by:' ||
+            line.startsWith(' ') ||
+            line.startsWith('\t'))) {
+      if (error.length < 8) error.add(clipped);
+    } else {
+      _inError = false;
+    }
+  }
+
+  static String describe(_CliDiagnostics stderr, _CliDiagnostics stdout) {
+    for (final lines in [
+      stderr.error,
+      stdout.error,
+      stderr.tail,
+      stdout.tail
+    ]) {
+      if (lines.isEmpty) continue;
+      final genericApiError = lines.length > 2 &&
+          lines.first == 'API request failed' &&
+          lines.elementAt(1) == 'Caused by:';
+      return (genericApiError ? lines.skip(2) : lines).join('\n  ');
+    }
+    return 'sentry-cli provided no error details.';
+  }
+}
+
 /// Runs sentry-cli and drains both pipes before reporting the outcome.
 /// For JSON-producing commands the caller can consume stdout independently.
 Future<CliOutcome> runCli(
@@ -32,13 +89,8 @@ Future<CliOutcome> runCli(
 }) async {
   final log = Log.current;
   var outcome = CliOutcome.completed;
-  final stderrTail = ListQueue<String>();
-  final stdoutTail = ListQueue<String>();
-  void remember(ListQueue<String> tail, String line) {
-    if (line.trim().isEmpty) return;
-    if (tail.length == 8) tail.removeFirst();
-    tail.add(line.length > 500 ? '${line.substring(0, 500)}…' : line);
-  }
+  final stderrDetails = _CliDiagnostics();
+  final stdoutDetails = _CliDiagnostics();
 
   Future<void> drain(Stream<List<int>> stream,
       {required bool diagnostic}) async {
@@ -70,11 +122,7 @@ Future<CliOutcome> runCli(
       } else {
         log.debug(clean);
       }
-      if (clean.startsWith('Add --log-level=') ||
-          clean.startsWith('Please attach the full debug log')) {
-        continue;
-      }
-      remember(diagnostic ? stderrTail : stdoutTail, clean);
+      (diagnostic ? stderrDetails : stdoutDetails).add(clean);
     }
   }
 
@@ -99,26 +147,15 @@ Future<CliOutcome> runCli(
       drain(process.stderr, diagnostic: true),
     ]);
     if (code != 0) {
-      final tail = (stderrTail.isEmpty ? stdoutTail : stderrTail).toList();
-      // sentry-cli uses a generic API error header followed by the server's cause.
-      final causeIndex = tail.indexOf('Caused by:');
-      final lines =
-          causeIndex > 0 && tail[causeIndex - 1] == 'error: API request failed'
-              ? tail.skip(causeIndex + 1)
-              : tail;
-      final detail = lines
-          .map((line) => line
-              .trim()
-              .replaceFirst(RegExp(r'^error: ', caseSensitive: false), ''))
-          .join('\n  ');
-      final cause = detail.isEmpty ? '' : '\n  $detail';
-      throw ExitError(code, '$operation failed (sentry-cli exit $code).$cause');
+      final detail = _CliDiagnostics.describe(stderrDetails, stdoutDetails);
+      throw CliFailure(
+          code, '$operation failed (sentry-cli exit $code).\n  $detail');
     }
     return outcome;
   } on ProcessException catch (e) {
-    throw ExitError(1, '$operation failed: ${e.message}');
+    throw CliFailure(1, '$operation failed: ${e.message}');
   } on IOException catch (e) {
-    throw ExitError(1, '$operation failed: $e');
+    throw CliFailure(1, '$operation failed: $e');
   } finally {
     timer?.cancel();
   }

@@ -74,6 +74,7 @@ class Configuration {
   /// the Web Build folder, defaults to `web`.
   /// Relative to the [buildFilesFolder] so the default resolves to `build/web`.
   late String webBuildFilesFolder;
+  late String _webBuildPath;
 
   /// The directory passed to `--split-debug-info`, defaults to '.'
   late String symbolsFolder;
@@ -186,8 +187,8 @@ class Configuration {
     // uploading JS and Map files need to have the correct folder structure
     // otherwise symbolication fails, the default path for the web build folder is web
     // but can be customized so making it flexible.
-    final webBuildPath = configValues.webBuildPath ?? 'web';
-    webBuildFilesFolder = _fs.path.join(buildFilesFolder, webBuildPath);
+    _webBuildPath = configValues.webBuildPath ?? 'web';
+    webBuildFilesFolder = _fs.path.join(buildFilesFolder, _webBuildPath);
     final symbolsPath = configValues.symbolsPath;
     if (symbolsPath?.isEmpty == true) {
       diagnostics?.selected('symbols_path', 'default');
@@ -287,7 +288,7 @@ class Configuration {
       'upload_source_maps': uploadSourceMaps,
       'upload_sources': uploadSources,
       'build_path': buildFilesFolder,
-      'web_build_path': webBuildFilesFolder,
+      'web_build_path': _webBuildPath,
       'symbols_path': symbolsFolder,
       'dart_symbol_map_path': dartSymbolMapPath,
       'url_prefix': urlPrefix,

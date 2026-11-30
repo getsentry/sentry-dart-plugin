@@ -54,9 +54,23 @@ class Log {
   static final _control =
       RegExp(r'\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]');
 
+  static final _httpUrl =
+      RegExp(r'''https?://[^\s"<>]+''', caseSensitive: false);
+  static final _requestQuery = RegExp(r'(\b[A-Z]+ /[^\s?]*)\?\S+( HTTP/\d)');
+
   String sanitize(String text) {
     var value = text
         .replaceAll(_control, '')
+        .replaceAllMapped(_httpUrl, (match) {
+          final url = match[0]!;
+          if (!url.contains('@') && !url.contains('?') && !url.contains('#')) {
+            return url;
+          }
+          final uri = Uri.tryParse(url);
+          if (uri == null || uri.host.isEmpty) return '[REDACTED URL]';
+          return '${uri.origin}${uri.path}';
+        })
+        .replaceAllMapped(_requestQuery, (m) => '${m[1]}?[REDACTED]${m[2]}')
         .replaceAllMapped(_authorization, (m) => '${m[1]}[REDACTED]')
         .replaceAllMapped(_tokenArgument, (m) => '${m[1]}[REDACTED]');
     final token = _token;
@@ -98,6 +112,13 @@ class Log {
   }
 
   void error(String text) => _line(_Level.error, text, label: 'Error: ');
+
+  void debugHint() {
+    if (!verbose) {
+      _line(_Level.error,
+          'For more detail, set SENTRY_LOG_LEVEL=debug and rerun the same command.');
+    }
+  }
 
   String get outcome {
     final notes = [

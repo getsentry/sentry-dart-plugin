@@ -13,6 +13,8 @@ import 'dart_symbol_map_uploader_test.dart' as child;
 import 'plugin_test.dart' show MockCLI;
 
 void main() {
+  const hint =
+      'For more detail, set SENTRY_LOG_LEVEL=debug and rerun the same command.';
   final plugin = SentryDartPlugin();
   late FileSystem fs;
   late child.MockProcessManager processes;
@@ -158,10 +160,66 @@ sentry:
     expect(await run(level: 'error'), 17);
     expect(output.lines, isEmpty);
     expect(
-        errors.lines.single,
+        errors.lines.first,
         contains(
             'Upload web source maps from build/web failed (sentry-cli exit 17).\n  denied [REDACTED]'));
     expect(processes.commandLog.join(), isNot(contains('finalize')));
+  });
+
+  for (final level in [null, 'error', 'warn', 'info', 'debug', 'trace']) {
+    test('keeps the child cause on stderr at ${level ?? "default"}', () async {
+      processes.handleStart = (args) async => args.contains('upload')
+          ? child.MockProcess(19,
+              stdoutText: 'error: API request failed\nCaused by:\n'
+                  '    Invalid project token\n'
+                  '${List.filled(12, "> processing").join("\n")}',
+              stderrText: '  DEBUG   skipping update check')
+          : child.MockProcess(0);
+      expect(await run(level: level), 19);
+      expect(errors.lines, [
+        'Error: Upload web source maps from build/web failed (sentry-cli exit 19).\n'
+            '  Invalid project token',
+        if (level != 'debug' && level != 'trace') hint,
+      ]);
+    });
+  }
+
+  for (final entry in {
+    '': 'sentry-cli provided no error details.',
+    'invalid artifact': 'invalid artifact',
+  }.entries) {
+    test('reports a CLI failure with stderr ${jsonEncode(entry.key)}',
+        () async {
+      processes.handleStart = (args) async => args.contains('upload')
+          ? child.MockProcess(23, stderrText: entry.key)
+          : child.MockProcess(0);
+      expect(await run(), 23);
+      expect(errors.lines, [
+        'Error: Upload web source maps from build/web failed (sentry-cli exit 23).\n  ${entry.value}',
+        hint,
+      ]);
+    });
+  }
+
+  test('redacts URL credentials in both debug commands and child errors',
+      () async {
+    const url =
+        "https://example:it's-a-fake-password@sentry.example/path?key=fake-signature";
+    processes.handleStart = (args) async => args.contains('upload')
+        ? child.MockProcess(1,
+            stderrText:
+                '  DEBUG   > GET /path?key=fake-signature HTTP/1.1\nerror: rejected $url')
+        : child.MockProcess(0);
+    expect(
+        await run(level: 'debug', options: ['url=$url', 'web_build_path=web']),
+        1);
+    expect(
+        output.lines, contains('  web_build_path = "web" (--sentry-define)'));
+    expect(processes.commandLog.join(' '), contains(url));
+    final text = [...output.lines, ...errors.lines].join('\n');
+    expect(text, isNot(contains('fake-password')));
+    expect(text, isNot(contains('fake-signature')));
+    expect(errors.lines.single, contains('sentry.example/path'));
   });
 
   test(
@@ -199,8 +257,24 @@ sentry:
         ]),
         0);
     expect(errors.lines.join(), contains('invalid map'));
+    expect(errors.lines.last, hint);
     expect(output.lines.last, contains('with 1 failed upload'));
     expect(output.lines.join(), isNot(contains('Dart obfuscation map (')));
+    errors.lines.clear();
+    final mapFixture = processes.handleStart!;
+    processes.handleStart = (args) async => args.contains('finalize')
+        ? child.MockProcess(1, stderrText: 'error: denied')
+        : await mapFixture(args);
+    expect(
+        await run(options: [
+          'upload_debug_symbols=true',
+          'symbols_path=symbols',
+          'dart_symbol_map_path=map.json',
+        ]),
+        1);
+    expect(errors.lines.join(), contains('invalid map'));
+    expect(errors.lines.join(), contains('denied'));
+    expect(errors.lines.where((line) => line == hint), hasLength(1));
   });
 
   test(

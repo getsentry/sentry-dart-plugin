@@ -34,6 +34,7 @@ class SentryDartPlugin {
   Future<int> _run(List<String> cliArguments) async {
     _configuration = injector.get<Configuration>();
 
+    var cliFailed = false;
     try {
       await _configuration.getConfigValues(cliArguments);
       if (!_configuration.validateConfigValues()) {
@@ -79,8 +80,11 @@ class SentryDartPlugin {
         Log.current.result('Release left open${Log.current.outcome}: $release');
       }
     } on ExitError catch (e) {
+      cliFailed = e is CliFailure;
       Log.current.error(e.message);
       return e.code;
+    } finally {
+      if (cliFailed || Log.current.failedUploads > 0) Log.current.debugHint();
     }
     return 0;
   }
