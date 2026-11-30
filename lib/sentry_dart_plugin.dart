@@ -13,6 +13,7 @@ import 'src/symbol_maps/dart_symbol_map.dart';
 import 'src/utils/injector.dart';
 import 'src/utils/log.dart';
 import 'src/utils/extensions.dart';
+import 'src/utils/empty_source_warning.dart';
 
 /// Class responsible to load the configurations and upload the
 /// debug symbols and source maps
@@ -39,8 +40,8 @@ class SentryDartPlugin {
         return 1;
       }
 
-      final release = _release;
-      final dist = _dist;
+      final release = _configuration.effectiveRelease;
+      final dist = _configuration.effectiveDist;
       final org = _configuration.org ?? Platform.environment['SENTRY_ORG'];
       final project =
           _configuration.project ?? Platform.environment['SENTRY_PROJECT'];
@@ -369,7 +370,17 @@ class SentryDartPlugin {
 
     return _executeAndLog(
         'Upload web source maps from ${_configuration.webBuildFilesFolder}',
-        params);
+        params,
+        sourceRoots: [
+          _configuration.webBuildFilesFolder,
+          if (_configuration.uploadSources) '.'
+        ],
+        urlPrefix: _webUrlPrefix);
+  }
+
+  String get _webUrlPrefix {
+    final prefix = _configuration.urlPrefix;
+    return prefix != null && prefix.startsWith('~') ? prefix : '~';
   }
 
   /// Extracts and returns a list of path prefixes to strip from source maps.
@@ -487,7 +498,9 @@ class SentryDartPlugin {
 
     final outcome = await _executeAndLog(
         'Upload web source maps from ${_configuration.webBuildFilesFolder}',
-        releaseJsFilesParams);
+        releaseJsFilesParams,
+        sourceRoots: [_configuration.webBuildFilesFolder],
+        urlPrefix: _webUrlPrefix);
     _reportWebUpload(outcome);
 
     if (_configuration.uploadSources) {
@@ -506,7 +519,8 @@ class SentryDartPlugin {
       _addWait(releaseDartFilesParams);
 
       final sourceOutcome = await _executeAndLog(
-          'Upload Dart sources from lib', releaseDartFilesParams);
+          'Upload Dart sources from lib', releaseDartFilesParams,
+          sourceRoots: ['lib'], urlPrefix: '~/lib/');
       if (sourceOutcome == CliOutcome.noFiles) {
         Log.current
             .warn('Dart sources skipped: sentry-cli found no files in lib.');
@@ -569,51 +583,16 @@ class SentryDartPlugin {
     }
   }
 
-  Future<CliOutcome> _executeAndLog(String operation, List<String> params) =>
+  Future<CliOutcome> _executeAndLog(String operation, List<String> params,
+          {List<String>? sourceRoots, String urlPrefix = '~'}) =>
       runCli(
           injector.get<ProcessManager>(), [_configuration.cliPath!, ...params],
-          operation: operation);
-
-  String get _release {
-    final configRelease = _configuration.release ?? "";
-    if (configRelease.isNotEmpty) {
-      // Don't mutate release users provide through env or plugin config.
-      return configRelease;
-    }
-
-    var release = '';
-
-    release = _configuration.name;
-
-    if (!release.contains('@')) {
-      release += '@${_configuration.version}';
-    }
-
-    final dist = _dist;
-    if ((dist?.isNotEmpty ?? false)) {
-      if (!release.contains('+')) {
-        release += '+${dist!}';
-      } else {
-        final values = release.split('+');
-        if (values.length == 2) {
-          release = '${values.first}+${dist!}';
-        }
-      }
-    }
-    return release;
-  }
-
-  String? get _dist {
-    if (_configuration.dist?.isNotEmpty ?? false) {
-      return _configuration.dist!;
-    }
-
-    if (_configuration.version.contains('+')) {
-      final values = _configuration.version.split('+');
-      return values.last;
-    }
-    return null;
-  }
+          operation: operation,
+          ignoreWarning: sourceRoots == null
+              ? null
+              : EmptySourceWarning(
+                      injector.get<FileSystem>(), sourceRoots, urlPrefix)
+                  .matches);
 
   void _addWait(List<String> params) {
     if (_configuration.waitForProcessing) {

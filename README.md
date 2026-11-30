@@ -19,8 +19,8 @@ By default the plugin prints the release, artifact upload outcomes, and final re
 | Unset | Release and artifact results, warnings, and failures |
 | `error` | Failed operations, including best-effort uploads |
 | `warn` | Errors and warnings, including requested uploads skipped for missing inputs |
-| `info` | Default output plus configuration decisions and skipped optional steps |
-| `debug` | Detailed plugin and sentry-cli diagnostics, including sanitized commands |
+| `info` | Default output plus configuration overrides and skipped optional steps |
+| `debug` | Resolved settings with their sources, sanitized commands, and detailed sentry-cli diagnostics |
 | `trace` | Debug output plus sentry-cli trace diagnostics |
 
 Set `SENTRY_LOG_LEVEL` in CI or pass `--sentry-define=log_level=debug` to the plugin. The environment takes precedence over command-line and file configuration. With no explicit level, sentry-cli keeps its own default.

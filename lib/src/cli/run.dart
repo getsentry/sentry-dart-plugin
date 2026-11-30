@@ -28,6 +28,7 @@ Future<CliOutcome> runCli(
   required String operation,
   Map<String, String>? environment,
   StringSink? jsonOutput,
+  Future<bool> Function(String)? ignoreWarning,
 }) async {
   final log = Log.current;
   var outcome = CliOutcome.completed;
@@ -61,7 +62,11 @@ Future<CliOutcome> runCli(
       }
       final warning = _warning.firstMatch(clean);
       if (warning != null) {
-        log.warn(clean.substring(warning.end));
+        final message = clean.substring(warning.end);
+        if (ignoreWarning != null && await ignoreWarning(message)) {
+          continue;
+        }
+        log.warn(message);
       } else {
         log.debug(clean);
       }

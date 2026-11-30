@@ -8,6 +8,7 @@ import 'package:system_info2/system_info2.dart';
 import 'cli/host_platform.dart';
 import 'cli/setup.dart';
 import 'configuration_values.dart';
+import 'configuration_log.dart';
 import 'utils/config-reader/config_reader.dart';
 import 'utils/injector.dart';
 import 'utils/log.dart';
@@ -124,9 +125,12 @@ class Configuration {
 
   /// Loads the configuration values
   Future<void> getConfigValues(List<String> cliArguments) async {
+    final diagnostics = ConfigurationLog();
     loadConfig(
+      diagnostics: diagnostics,
       argsConfig: ConfigurationValues.fromArguments(cliArguments),
-      fileConfig: ConfigurationValues.fromReader(ConfigReader()),
+      fileConfig: ConfigurationValues.fromReader(
+          ConfigReader(sources: diagnostics.fileSources)),
       platformEnvConfig: ConfigurationValues.fromPlatformEnvironment(
         Platform.environment,
       ),
@@ -134,6 +138,7 @@ class Configuration {
 
     Log.current.configure(
         logLevel, authToken ?? Platform.environment['SENTRY_AUTH_TOKEN']);
+    if (Log.current.verbose) _logResolved(diagnostics);
     await _findAndSetCliPath();
   }
 
@@ -141,15 +146,29 @@ class Configuration {
     required ConfigurationValues argsConfig,
     required ConfigurationValues fileConfig,
     required ConfigurationValues platformEnvConfig,
+    ConfigurationLog? diagnostics,
   }) {
     final pubspec = ConfigReader.getPubspec();
 
     final configValues = ConfigurationValues.merged(
+      diagnostics: diagnostics,
       args: argsConfig,
       file: fileConfig,
       platformEnv: platformEnvConfig,
     );
 
+    if (fileConfig.name == null &&
+        argsConfig.name != null &&
+        pubspec['name'] != null) {
+      diagnostics?.override('name', argsConfig.name!, '--sentry-define',
+          pubspec['name'], 'pubspec.yaml');
+    }
+    if (fileConfig.version == null &&
+        argsConfig.version != null &&
+        pubspec['version'] != null) {
+      diagnostics?.override('version', argsConfig.version!, '--sentry-define',
+          pubspec['version'], 'pubspec.yaml');
+    }
     release = configValues.release;
     dist = configValues.dist;
     version = configValues.version ?? pubspec['version'].toString();
@@ -170,6 +189,9 @@ class Configuration {
     final webBuildPath = configValues.webBuildPath ?? 'web';
     webBuildFilesFolder = _fs.path.join(buildFilesFolder, webBuildPath);
     final symbolsPath = configValues.symbolsPath;
+    if (symbolsPath?.isEmpty == true) {
+      diagnostics?.selected('symbols_path', 'default');
+    }
     symbolsFolder = symbolsPath == null || symbolsPath.isEmpty
         ? defaultSymbolsFolder
         : symbolsPath;
@@ -189,6 +211,98 @@ class Configuration {
     sentryCliVersion = configValues.sentryCliVersion;
     legacyWebSymbolication = configValues.legacyWebSymbolication ?? false;
     ignoreWebSourcePaths = configValues.ignoreWebSourcePaths ?? [];
+  }
+
+  String get effectiveRelease {
+    final configRelease = this.release ?? "";
+    if (configRelease.isNotEmpty) {
+      // Don't mutate release users provide through env or plugin config.
+      return configRelease;
+    }
+
+    var release = name;
+
+    if (!release.contains('@')) {
+      release += '@$version';
+    }
+
+    final dist = effectiveDist;
+    if ((dist?.isNotEmpty ?? false)) {
+      if (!release.contains('+')) {
+        release += '+${dist!}';
+      } else {
+        final values = release.split('+');
+        if (values.length == 2) {
+          release = '${values.first}+${dist!}';
+        }
+      }
+    }
+    return release;
+  }
+
+  String? get effectiveDist {
+    if (dist?.isNotEmpty ?? false) {
+      return dist!;
+    }
+
+    if (version.contains('+')) {
+      final values = version.split('+');
+      return values.last;
+    }
+    return null;
+  }
+
+  void _logResolved(ConfigurationLog diagnostics) {
+    final env = Platform.environment;
+    final fallbackSources = <String, String>{
+      'name': 'pubspec.yaml',
+      'version': 'pubspec.yaml',
+      'release': 'derived from name and version',
+      if (effectiveDist != null) 'dist': 'derived from version',
+    };
+    Object? cliSetting(String key, String? configured, String variable) {
+      if (configured != null) return configured;
+      if (env[variable] != null) {
+        fallbackSources[key] = 'env $variable';
+      }
+      return env[variable];
+    }
+
+    if (release?.isEmpty == true) {
+      diagnostics.selected('release', fallbackSources['release']!);
+    }
+    if (dist?.isEmpty == true) {
+      diagnostics.selected('dist', fallbackSources['dist'] ?? 'default');
+    }
+    diagnostics.show({
+      'name': name,
+      'version': version,
+      'release': effectiveRelease,
+      'dist': effectiveDist,
+      'org': cliSetting('org', org, 'SENTRY_ORG'),
+      'project': cliSetting('project', project, 'SENTRY_PROJECT'),
+      'auth_token': cliSetting('auth_token', authToken, 'SENTRY_AUTH_TOKEN'),
+      'url': cliSetting('url', url, 'SENTRY_URL'),
+      'upload_debug_symbols': uploadDebugSymbols,
+      'upload_source_maps': uploadSourceMaps,
+      'upload_sources': uploadSources,
+      'build_path': buildFilesFolder,
+      'web_build_path': webBuildFilesFolder,
+      'symbols_path': symbolsFolder,
+      'dart_symbol_map_path': dartSymbolMapPath,
+      'url_prefix': urlPrefix,
+      'wait_for_processing': waitForProcessing,
+      'commits': commits,
+      'ignore_missing': ignoreMissing,
+      'finalize_release': finalizeRelease,
+      'log_level': logLevel,
+      'bin_dir': binDir,
+      'bin_path': binPath,
+      'sentry_cli_cdn_url': sentryCliCdnUrl,
+      'sentry_cli_version': sentryCliVersion,
+      'legacy_web_symbolication': legacyWebSymbolication,
+      'ignore_web_source_paths': ignoreWebSourcePaths,
+    }, fallbackSources);
   }
 
   /// Validates the configuration values and log an error if required fields

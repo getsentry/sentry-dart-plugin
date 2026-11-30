@@ -69,6 +69,52 @@ sentry:
     });
   }
 
+  for (final level in [null, 'info', 'debug']) {
+    test('config overrides and provenance at ${level ?? "default"}', () async {
+      fs.file('sentry.properties').writeAsStringSync('release=file-release\n');
+      expect(
+          await run(level: level, options: [
+            'release=cli-release',
+            'auth_token=replacement-secret',
+          ]),
+          0);
+      final text = output.lines.join('\n');
+      expect(text, contains('Sentry release cli-release'));
+      expect(
+          text.contains(
+              'release: "cli-release" from --sentry-define overrides "file-release" from sentry.properties.'),
+          level != null);
+      expect(text.contains('Resolved configuration:'), level == 'debug');
+      expect(text.contains('  auth_token = [REDACTED] (--sentry-define)'),
+          level == 'debug');
+      expect(text, isNot(contains('replacement-secret')));
+      expect(text, isNot(contains('fixture-secret')));
+      expect(errors.lines, isEmpty);
+    });
+  }
+
+  test('only suppresses missing-reference warnings for confirmed empty inputs',
+      () async {
+    fs.file('lib/empty.dart').createSync(recursive: true);
+    fs.file('lib/blank.dart').writeAsStringSync(' \n');
+    fs.file('lib/code.dart').writeAsStringSync('void main() {}');
+    fs.file('build/web/lib/code.dart').createSync(recursive: true);
+    final messages = ['empty', 'blank', 'code', 'unknown'].map((name) =>
+        '  - warning: could not determine a source map reference (Could not auto-detect referenced sourcemap for ~/site/lib/$name.dart)');
+    processes.handleStart = (args) async => args.contains('upload')
+        ? child.MockProcess(0, stdoutText: messages.join('\n'))
+        : child.MockProcess(0);
+    expect(
+        await run(
+            level: 'debug',
+            options: ['upload_sources=true', 'url_prefix=~/site']),
+        0);
+    expect(errors.lines, hasLength(2));
+    expect(errors.lines.first, contains('code.dart'));
+    expect(errors.lines.last, contains('unknown.dart'));
+    expect(output.lines.last, contains('with 2 warnings'));
+  });
+
   for (final entry in {
     '> Uploaded files to Sentry': 'uploaded',
     '> Nothing to upload, all files are on the server': 'already on the server',

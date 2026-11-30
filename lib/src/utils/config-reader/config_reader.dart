@@ -17,7 +17,7 @@ abstract class ConfigReader {
 
   /// This factory will try to load both pubspec.yaml and sentry.properties.
   /// If a sentry config key doesn't exist on pubspec.yaml it will use sentry.properties as fallback.
-  factory ConfigReader() {
+  factory ConfigReader({Map<String, String>? sources}) {
     YamlConfigReader? pubspecReader;
 
     Log.current
@@ -47,7 +47,8 @@ abstract class ConfigReader {
           'No file config found. Reading values from arguments or environment.');
       return NoOpConfigReader();
     } else {
-      return FallbackConfigReader(pubspecReader, propertiesReader);
+      return FallbackConfigReader(pubspecReader, propertiesReader,
+          sources: sources);
     }
   }
 
