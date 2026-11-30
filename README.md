@@ -12,7 +12,7 @@ Please refer to [Sentry Dart Plugin's documentation page](https://docs.sentry.io
 
 ## Terminal output
 
-By default the plugin prints the release, artifact submissions, and final release status to stdout. Warnings and failures go to stderr. Redirected output uses plain lines, so the same messages work in CI.
+By default the plugin prints the release, artifact upload outcomes, and final release status to stdout. Upload summaries distinguish newly uploaded files from files already on the server when sentry-cli provides that detail. Warnings and failures go to stderr. Redirected output uses plain lines, so the same messages work in CI.
 
 | `log_level` | Output |
 | --- | --- |

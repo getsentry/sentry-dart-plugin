@@ -10,7 +10,15 @@ import '../utils/log.dart';
 final _warning =
     RegExp(r'^\s*(?:-\s*)?warn(?:ing)?(?:\s*:\s*|\s+)', caseSensitive: false);
 
-enum CliOutcome { completed, noFiles }
+enum CliOutcome {
+  completed('completed'),
+  uploaded('uploaded'),
+  alreadyPresent('already on the server'),
+  noFiles('no files found');
+
+  const CliOutcome(this.description);
+  final String description;
+}
 
 /// Runs sentry-cli and drains both pipes before reporting the outcome.
 /// For JSON-producing commands the caller can consume stdout independently.
@@ -43,6 +51,13 @@ Future<CliOutcome> runCli(
               clean == '> Found 0 debug information files' ||
               clean == '> Nothing to upload')) {
         outcome = CliOutcome.noFiles;
+      }
+      if (!diagnostic && clean == '> Uploaded files to Sentry') {
+        outcome = CliOutcome.uploaded;
+      } else if (!diagnostic &&
+          clean == '> Nothing to upload, all files are on the server' &&
+          outcome != CliOutcome.uploaded) {
+        outcome = CliOutcome.alreadyPresent;
       }
       final warning = _warning.firstMatch(clean);
       if (warning != null) {

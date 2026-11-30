@@ -59,14 +59,30 @@ sentry:
         expect(output.lines, isEmpty);
         return;
       }
-      expect(output.lines,
-          contains('Web source maps: submitted build/web for processing.'));
+      expect(output.lines, contains('Web source maps (build/web): completed.'));
       expect(output.lines.last, 'Release finalized: demo@1.0.0');
       if (level == null) expect(output.lines.length, 3);
       expect(output.lines.join(), isNot(contains('fixture-secret')));
       expect(output.lines.join(), isNot(matches(r'[\r\x1b]')));
       expect(output.lines.any((line) => line.startsWith('Running ')),
           level == 'debug' || level == 'trace');
+    });
+  }
+
+  for (final entry in {
+    '> Uploaded files to Sentry': 'uploaded',
+    '> Nothing to upload, all files are on the server': 'already on the server',
+  }.entries) {
+    test('web upload reports ${entry.value} at default verbosity', () async {
+      processes.handleStart = (args) async => args.contains('upload')
+          ? child.MockProcess(0,
+              stdoutText:
+                  '${entry.key}\n> File upload complete (processing pending on server)\n')
+          : child.MockProcess(0);
+      expect(await run(), 0);
+      expect(output.lines,
+          contains('Web source maps (build/web): ${entry.value}.'));
+      expect(errors.lines, isEmpty);
     });
   }
 
@@ -113,7 +129,7 @@ sentry:
         : child.MockProcess(0);
     expect(await run(options: ['upload_debug_symbols=true']), 0);
     expect(errors.lines.single, startsWith('Warning: Debug symbols skipped:'));
-    expect(output.lines.join(), isNot(contains('Debug symbols: submitted')));
+    expect(output.lines.join(), isNot(contains('Debug symbols (')));
   });
 
   test('failed optional map does not mark the map as submitted', () async {
@@ -138,8 +154,7 @@ sentry:
         0);
     expect(errors.lines.join(), contains('invalid map'));
     expect(output.lines.last, contains('with 1 failed upload'));
-    expect(output.lines.join(),
-        isNot(contains('Dart obfuscation map: submitted')));
+    expect(output.lines.join(), isNot(contains('Dart obfuscation map (')));
   });
 
   test(

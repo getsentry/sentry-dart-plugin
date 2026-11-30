@@ -85,7 +85,7 @@ class SentryDartPlugin {
   }
 
   Future<void> _executeCliForDebugSymbols() async {
-    final submitted = <String>[];
+    final inputsByOutcome = <CliOutcome, List<String>>{};
 
     List<String> params = [];
 
@@ -110,7 +110,9 @@ class SentryDartPlugin {
     Future<void> submit(String path) async {
       final outcome = await _executeAndLog(
           'Debug symbol upload for $path', [...params, path]);
-      if (outcome == CliOutcome.completed) submitted.add(path);
+      if (outcome != CliOutcome.noFiles) {
+        inputsByOutcome.putIfAbsent(outcome, () => []).add(path);
+      }
     }
 
     await for (final path in debugSymbolPaths) {
@@ -123,7 +125,7 @@ class SentryDartPlugin {
       await submit(path);
     }
 
-    if (submitted.isEmpty) {
+    if (inputsByOutcome.isEmpty) {
       final message = 'Debug symbols skipped: no inputs found in '
           '${_configuration.symbolsFolder} or ${_configuration.buildFilesFolder}.';
       if (_configuration.debugSymbolsRequested) {
@@ -132,10 +134,13 @@ class SentryDartPlugin {
         Log.current.info(message);
       }
     } else {
-      final inputs = submitted.length == 1
-          ? submitted.single
-          : '${submitted.length} input paths';
-      Log.current.result('Debug symbols: submitted $inputs to sentry-cli.');
+      for (final entry in inputsByOutcome.entries) {
+        final paths = entry.value;
+        final inputs =
+            paths.length == 1 ? paths.single : '${paths.length} input paths';
+        Log.current
+            .result('Debug symbols ($inputs): ${entry.key.description}.');
+      }
     }
     await _tryUploadDartSymbolMap();
   }
@@ -506,7 +511,7 @@ class SentryDartPlugin {
         Log.current
             .warn('Dart sources skipped: sentry-cli found no files in lib.');
       } else {
-        Log.current.result('Dart sources: submitted lib for processing.');
+        Log.current.result('Dart sources (lib): ${sourceOutcome.description}.');
       }
     }
   }
@@ -532,7 +537,7 @@ class SentryDartPlugin {
       Log.current
           .warn('Web source maps skipped: sentry-cli found no files in $path.');
     } else {
-      Log.current.result('Web source maps: submitted $path for processing.');
+      Log.current.result('Web source maps ($path): ${outcome.description}.');
     }
   }
 
