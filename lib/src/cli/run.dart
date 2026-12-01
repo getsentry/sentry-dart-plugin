@@ -96,6 +96,8 @@ Future<CliOutcome> runCli(
   final stderrDetails = _CliDiagnostics();
   final stdoutDetails = _CliDiagnostics();
 
+  // The report lines below match sentry-cli 3.8.2 (lib/src/cli/_sources.dart).
+  // If a newer CLI rewords them, the summary falls back to "completed".
   Future<void> drain(Stream<List<int>> stream,
       {required bool diagnostic}) async {
     await for (final line in stream

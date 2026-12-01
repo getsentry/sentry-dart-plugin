@@ -295,6 +295,25 @@ sentry:
     });
   }
 
+  test('an empty symbols_path does not count as requesting debug symbols',
+      () async {
+    fs.file('pubspec.yaml').writeAsStringSync('''
+name: demo
+version: 1.0.0
+sentry:
+  org: org
+  project: project
+  auth_token: fixture-secret
+  symbols_path: ''
+  commits: false
+''');
+    expect(await run(), 0);
+    expect(errors.lines, isEmpty);
+    expect(await run(level: 'info'), 0);
+    expect(output.lines,
+        anyElement(startsWith('Debug symbols skipped: no inputs found')));
+  });
+
   test('keeps startup warnings when log_level is invalid', () async {
     fs.file('pubspec.yaml').writeAsStringSync('''
 name: demo

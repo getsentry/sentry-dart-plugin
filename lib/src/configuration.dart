@@ -176,7 +176,7 @@ class Configuration {
     name = configValues.name ?? pubspec['name'].toString();
     uploadDebugSymbols = configValues.uploadDebugSymbols ?? true;
     debugSymbolsRequested = configValues.uploadDebugSymbols == true ||
-        configValues.symbolsPath != null;
+        (configValues.symbolsPath?.isNotEmpty ?? false);
     uploadSourceMaps = configValues.uploadSourceMaps ?? false;
     uploadSources = configValues.uploadSources ?? false;
     commits = configValues.commits ?? 'auto';

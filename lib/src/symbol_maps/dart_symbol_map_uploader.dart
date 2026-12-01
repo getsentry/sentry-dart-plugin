@@ -87,7 +87,7 @@ class DartSymbolMapUploader {
         final outcome = await runCli(processManager, [cliPath, ...args],
             environment: _environmentForDartSymbolMapUpload(config),
             operation:
-                'Upload Dart obfuscation map ${File(symbolMapPath).uri.pathSegments.last} for ${File(debugFilePath).uri.pathSegments.last}');
+                'Upload Dart obfuscation map ${_basename(symbolMapPath)} for ${_basename(debugFilePath)}');
         counts.update(outcome, (count) => count + 1, ifAbsent: () => 1);
       }
     } finally {
@@ -102,6 +102,10 @@ class DartSymbolMapUploader {
       }
     }
   }
+
+  static String _basename(String path) => path
+      .split(RegExp(r'[/\\]'))
+      .lastWhere((part) => part.isNotEmpty, orElse: () => path);
 
   static Map<String, String>? _environmentForDartSymbolMapUpload(
     Configuration config,

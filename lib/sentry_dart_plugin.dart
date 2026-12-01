@@ -46,7 +46,7 @@ class SentryDartPlugin {
       final org = _configuration.org ?? Platform.environment['SENTRY_ORG'];
       final project =
           _configuration.project ?? Platform.environment['SENTRY_PROJECT'];
-      Log.current.result('Sentry release $release  ($org/$project)');
+      Log.current.result('Sentry release $release ($org/$project)');
 
       if (_configuration.uploadDebugSymbols) {
         await _executeCliForDebugSymbols();
