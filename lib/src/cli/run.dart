@@ -10,6 +10,10 @@ import '../utils/log.dart';
 final _warning =
     RegExp(r'^\s*(?:-\s*)?warn(?:ing)?(?:\s*:\s*|\s+)', caseSensitive: false);
 
+// sentry-cli log records print `  WARN    <chrono local time> message`.
+final _logTimestamp = RegExp(
+    r'^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:\s*(?:[+-]\d{2}:?\d{2}|Z))?\s+');
+
 enum CliOutcome {
   completed('completed'),
   uploaded('uploaded'),
@@ -114,7 +118,8 @@ Future<CliOutcome> runCli(
       }
       final warning = _warning.firstMatch(clean);
       if (warning != null) {
-        final message = clean.substring(warning.end);
+        final message =
+            clean.substring(warning.end).replaceFirst(_logTimestamp, '');
         if (ignoreWarning != null && await ignoreWarning(message)) {
           continue;
         }

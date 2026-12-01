@@ -277,6 +277,73 @@ sentry:
     expect(errors.lines.where((line) => line == hint), hasLength(1));
   });
 
+  for (final level in [null, 'warn', 'info', 'debug']) {
+    test(
+        'reports a sentry-cli WARN log record once without its timestamp '
+        'at ${level ?? "default"}', () async {
+      processes.handleStart = (args) async => args.contains('upload')
+          ? child.MockProcess(0,
+              stdoutText: '> Uploaded files to Sentry',
+              stderrText: '  WARN    2026-12-01 10:00:00.123456789 +01:00 '
+                  'Source map is too large')
+          : child.MockProcess(0);
+      expect(await run(level: level), 0);
+      expect(errors.lines, ['Warning: Source map is too large']);
+      if (level != 'warn') {
+        expect(output.lines.last, contains('with 1 warning'));
+      }
+    });
+  }
+
+  test('keeps startup warnings when log_level is invalid', () async {
+    fs.file('pubspec.yaml').writeAsStringSync('''
+name: demo
+version: 1.0.0
+sentry:
+  org: org
+  project: project
+  auth_token: fixture-secret
+  upload_native_symbols: false
+''');
+    expect(await run(level: 'verbose'), 2);
+    expect(errors.lines, [
+      'Warning: Your config contains `upload_native_symbols` which is '
+          'deprecated. Consider switching to `upload_debug_symbols`.',
+      'Error: Invalid log_level. Use error, warn, info, debug, or trace.',
+    ]);
+  });
+
+  test('reports uploaded obfuscation maps when a later upload fails', () async {
+    fs.file('symbols/app.android-arm.symbols').createSync(recursive: true);
+    fs.file('symbols/app.android-arm64.symbols').createSync(recursive: true);
+    fs.file('map.json').writeAsStringSync('[]');
+    var mapUploads = 0;
+    processes.handleStart = (args) async {
+      if (args.contains('dart-symbol-map')) {
+        return ++mapUploads == 1
+            ? child.MockProcess(0)
+            : child.MockProcess(1, stderrText: 'error: invalid map');
+      }
+      if (args.contains('--json')) {
+        return child.MockProcess(0,
+            stdoutText: '{"variants":[{"debug_id":"123"}]}');
+      }
+      return child.MockProcess(0);
+    };
+    expect(
+        await run(options: [
+          'upload_debug_symbols=true',
+          'symbols_path=symbols',
+          'dart_symbol_map_path=map.json'
+        ]),
+        0);
+    expect(mapUploads, 2);
+    expect(output.lines,
+        contains('Dart obfuscation map (1 debug file): completed.'));
+    expect(errors.lines.join(), contains('invalid map'));
+    expect(output.lines.last, contains('with 1 failed upload'));
+  });
+
   test(
       'recognizes child report warnings split across chunks and keeps diagnostic streams neutral',
       () async {

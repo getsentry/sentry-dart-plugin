@@ -26,7 +26,21 @@ class Log {
 
   Future<T> run<T>(Future<T> Function() action) {
     _startup = [];
-    return runZoned(action, zoneValues: {Log: this});
+    return runZoned(() async {
+      try {
+        return await action();
+      } finally {
+        flushStartup();
+      }
+    }, zoneValues: {Log: this});
+  }
+
+  /// Emits messages held back until the level was known, at the current
+  /// level. Call before reporting a failure that aborts configuration.
+  void flushStartup() {
+    final startup = _startup;
+    _startup = null;
+    startup?.forEach((emit) => emit());
   }
 
   void configure(String? level, String? token) {
@@ -36,14 +50,12 @@ class Log {
     final levels = _Level.values.where((v) =>
         v != _Level.normal && v.name == (name == 'off' ? 'error' : name));
     if (level != null && levels.isEmpty) {
-      _startup = null;
+      // Keep held messages; the caller flushes them at the default level.
       throw ExitError(
           2, 'Invalid log_level. Use error, warn, info, debug, or trace.');
     }
     _level = levels.isEmpty ? _Level.normal : levels.first;
-    final startup = _startup;
-    _startup = null;
-    startup?.forEach((emit) => emit());
+    flushStartup();
   }
 
   static final _authorization = RegExp(
