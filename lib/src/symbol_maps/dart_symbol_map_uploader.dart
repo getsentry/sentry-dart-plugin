@@ -94,11 +94,12 @@ class DartSymbolMapUploader {
       // The marker is only an upload-time checksum discriminator. Remove it so
       // the user-provided obfuscation map is not left modified after the run.
       await _updateDebugIdMarkerInMapFile(symbolMapPath, null);
-    }
-    for (final entry in counts.entries) {
-      final count = entry.value;
-      Log.current.result(
-          'Dart obfuscation map ($count debug ${count == 1 ? 'file' : 'files'}): ${entry.key.description}.');
+      // Report uploads that finished before a failure stopped the loop.
+      for (final entry in counts.entries) {
+        final count = entry.value;
+        Log.current.result(
+            'Dart obfuscation map ($count debug ${count == 1 ? 'file' : 'files'}): ${entry.key.description}.');
+      }
     }
   }
 

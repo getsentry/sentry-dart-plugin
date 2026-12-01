@@ -81,6 +81,7 @@ class SentryDartPlugin {
       }
     } on ExitError catch (e) {
       cliFailed = e is CliFailure;
+      Log.current.flushStartup();
       Log.current.error(e.message);
       return e.code;
     } finally {
