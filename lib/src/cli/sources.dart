@@ -7,7 +7,7 @@ class CLISource {
 
   Uri formatDownloadUrl(String prefix, String? versionOverride) {
     if (prefix.endsWith('/')) {
-      prefix = prefix.substring(0, prefix.length - 2);
+      prefix = prefix.substring(0, prefix.length - 1);
     }
 
     final parsed = Uri.parse(prefix);

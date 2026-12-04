@@ -1,15 +1,15 @@
 enum HostPlatform {
-  darwinUniversal,
-  linux64bit,
-  linuxArmv7,
-  linuxAarch64,
-  windows32bit,
-  windows64bit,
+  darwinArm64,
+  darwinX64,
+  linuxArm64,
+  linuxX64,
+  windowsArm64,
+  windowsX64,
 }
 
 extension HostPlatformUtils on HostPlatform {
   String get executableExtension =>
-      (this == HostPlatform.windows32bit || this == HostPlatform.windows64bit)
+      (this == HostPlatform.windowsArm64 || this == HostPlatform.windowsX64)
           ? '.exe'
           : '';
 }

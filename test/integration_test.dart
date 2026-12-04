@@ -136,13 +136,13 @@ void main() async {
               ]));
           break;
         case 'web':
-          expect(pluginOutput,
-              anyElement(contains('sourcemap at main.dart.js.map, debug id')));
+          // `sentry sourcemap inject` prints each file with its debug id.
+          expect(pluginOutput, anyElement(contains('main.dart.js → ')));
           expect(pluginOutput, anyElement(contains('☑ uploading source maps')));
           break;
         case 'web-legacy':
-          expect(pluginOutput,
-              anyElement(contains('(sourcemap at main.dart.js.map)')));
+          expect(pluginOutput, isNot(anyElement(contains('main.dart.js → '))));
+          expect(pluginOutput, anyElement(contains('☑ uploading source maps')));
           break;
         default:
           fail('Platform "$platform" missing from tests');
@@ -233,7 +233,8 @@ Future<Directory> _prepareTestApp(Directory tempDir, String platform) async {
   File('${appDir.path}/build/web/main.dart.js')
       .writeAsStringSync('''//# sourceMappingURL=main.dart.js.map
 ''');
-  File('${appDir.path}/build/web/main.dart.js.map').writeAsStringSync('''{
+  // A raw string keeps the `\n` escapes, so the map stays valid JSON.
+  File('${appDir.path}/build/web/main.dart.js.map').writeAsStringSync(r'''{
   "version": 3,
   "sources": ["../lib/src/main.dart"],
   "names": ["Celebrate", "ReactDOM", "render", "document", "getElementById"],

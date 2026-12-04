@@ -4,37 +4,37 @@ import 'package:sentry_dart_plugin/src/cli/sources.dart';
 
 import 'host_platform.dart';
 
-const _version = '3.8.2';
+const _version = '4.0.0';
 
 final currentCLISources = {
-  HostPlatform.darwinUniversal: CLISource(
-    'sentry-cli-Darwin-universal',
+  HostPlatform.darwinArm64: CLISource(
+    'sentry-darwin-arm64',
     _version,
-    '2d1b118fa46960ba5e8e0cca9a6e197366905776a0ddc5a89c7d05a3908b77db',
+    '16464bfc613972efe2048d6e00b3449460536bc21a9042c1325e3deb837371b2',
   ),
-  HostPlatform.linuxAarch64: CLISource(
-    'sentry-cli-Linux-aarch64',
+  HostPlatform.darwinX64: CLISource(
+    'sentry-darwin-x64',
     _version,
-    'b6e49fca868a36d20da2ada1832a0ce2f9ac7012c128207518b09d6b6c991f4d',
+    '72b901dd8a63d28ba69c5f93cb5e30cdcaa348f1c5622f4da11e6fe005df3c87',
   ),
-  HostPlatform.linuxArmv7: CLISource(
-    'sentry-cli-Linux-armv7',
+  HostPlatform.linuxArm64: CLISource(
+    'sentry-linux-arm64',
     _version,
-    '10a5c414e298c5ad660eb8dbafde19c28ab1e03d35653cd59dbed35b9e1b05e5',
+    '733c20bb926b259f91018dc913a00b7da86fdba59eaec0a09b807ed34b08b854',
   ),
-  HostPlatform.linux64bit: CLISource(
-    'sentry-cli-Linux-x86_64',
+  HostPlatform.linuxX64: CLISource(
+    'sentry-linux-x64',
     _version,
-    'c958865f9d4000183509ea21b1f04925d5390de6d8d87386b9e69f2b305070c3',
+    'c7b98a6de3fbe85fc3ed7cda85f9f4cc72e2ddeee386679bd9a437cdb834f3dd',
   ),
-  HostPlatform.windows32bit: CLISource(
-    'sentry-cli-Windows-i686.exe',
+  HostPlatform.windowsArm64: CLISource(
+    'sentry-windows-arm64.exe',
     _version,
-    'e8d50ca10a77a1ca10996a1a957cdbaa9bab9f3efcc97de7460e0e0a000b2578',
+    '0023d78eb6dc151b09d9d29c9f277b91531fb03d7718512f78d7adaaa607c944',
   ),
-  HostPlatform.windows64bit: CLISource(
-    'sentry-cli-Windows-x86_64.exe',
+  HostPlatform.windowsX64: CLISource(
+    'sentry-windows-x64.exe',
     _version,
-    '50009f23c49d6e9ff7624204c7035855303b49c5e326708ee783c1fdf783ac83',
+    '8710c2751835f42d69f7ee2047342cb4202a21df061ecbcfd0e0eb9b14c6b885',
   ),
 };

@@ -12,18 +12,13 @@ import '../utils/log.dart';
 ///
 /// For every [debugFilePaths] entry, this emits one CLI invocation equivalent to:
 ///
-///   `SENTRY_URL=<custom-url>` sentry-cli dart-symbol-map upload
-///   [--auth-token ...] [--log-level ...] --org ... --project ... [--wait]
-///   /path-to-map /path-to-debug-file
+/// ```
+/// sentry dart-symbol-map upload --debug-id <debug-id> [--log-level ...]
+///   --org ... --project ... /path-to-map
+/// ```
 ///
-/// We pass the custom Sentry URL via `SENTRY_URL` instead of `--url` for
-/// compatibility with older sentry-cli versions that reject `--url` for the
-/// `dart-symbol-map upload` subcommand.
-///
-/// Note: sentry-cli 3.2.0 fixed this upstream in getsentry/sentry-cli#3108.
-/// Once this plugin no longer needs to support older bundled CLI versions,
-/// this workaround can be replaced with the normal `--url` argument again.
-///
+/// The URL and auth token are passed through the environment, see
+/// [SentryCliArgs.cliEnvironment].
 class DartSymbolMapUploader {
   /// Uploads [symbolMapPath] for each entry in [debugFilePaths].
   ///
@@ -61,48 +56,45 @@ class DartSymbolMapUploader {
           cliPath: cliPath,
           debugFilePath: debugFilePath,
         );
-        if (debugId != null && debugId.isNotEmpty) {
-          await _updateDebugIdMarkerInMapFile(symbolMapPath, debugId);
-          Log.info('Resolved debug id "$debugId" for "$debugFilePath".');
-        } else {
-          // Clear any marker left by a previous iteration so this upload cannot
-          // be associated with the wrong debug file if debug-id lookup fails.
-          await _updateDebugIdMarkerInMapFile(symbolMapPath, null);
+        if (debugId == null || debugId.isEmpty) {
+          // The CLI needs the debug id to pair the map with the debug file.
+          failed++;
           Log.warn(
-              'Could not resolve debug id for "$debugFilePath". Proceeding without map modification.');
+              'Skipping Dart symbol map upload for "$debugFilePath": could not resolve its debug id.');
+          continue;
         }
+        await _updateDebugIdMarkerInMapFile(symbolMapPath, debugId);
+        Log.info('Resolved debug id "$debugId" for "$debugFilePath".');
 
         Log.info(
             "Uploading Dart symbol map '$symbolMapPath' paired with '$debugFilePath'");
 
         final args = [
-          ...config.baseArgs(includeUrl: false),
           'dart-symbol-map',
           'upload',
+          '--debug-id',
+          debugId,
+          ...config.logLevelArgs(),
           ...config.orgProjectArgs(),
           symbolMapPath,
-          debugFilePath,
         ];
 
         final int exitCode = await _startAndForward(
           processManager: processManager,
           cliPath: cliPath,
           args: args,
-          environment: _environmentForDartSymbolMapUpload(config),
+          environment: config.cliEnvironment(),
           errorContext: 'Failed to upload Dart symbol map for $debugFilePath',
         );
 
-        final String debugIdSuffix = debugId != null && debugId.isNotEmpty
-            ? ' with debug id "$debugId"'
-            : '';
         if (exitCode == 0) {
           succeeded++;
           Log.info(
-              'Dart symbol map upload succeeded for "$debugFilePath"$debugIdSuffix.');
+              'Dart symbol map upload succeeded for "$debugFilePath" with debug id "$debugId".');
         } else {
           failed++;
           Log.warn(
-              'Dart symbol map upload failed for "$debugFilePath"$debugIdSuffix.');
+              'Dart symbol map upload failed for "$debugFilePath" with debug id "$debugId".');
         }
 
         // Propagate non-zero exit code consistently with the plugin behavior.
@@ -156,18 +148,8 @@ class DartSymbolMapUploader {
     return exitCode;
   }
 
-  static Map<String, String>? _environmentForDartSymbolMapUpload(
-    Configuration config,
-  ) {
-    final url = config.url;
-    if (url == null || url.isEmpty) {
-      return null;
-    }
-    return <String, String>{'SENTRY_URL': url};
-  }
-
   /// Returns the debug id for the given [debugFilePath] by invoking:
-  ///   sentry-cli debug-files check --json /debug_file_path
+  ///   sentry debug-files check --json /debug_file_path
   /// Returns null on failure.
   static Future<String?> _fetchDebugId({
     required ProcessManager processManager,
@@ -211,15 +193,15 @@ class DartSymbolMapUploader {
         return null;
       }
 
-      final variants = decoded['variants'];
-      if (variants is List && variants.isNotEmpty) {
-        final first = variants.first;
-        if (first is Map && first['debug_id'] is String) {
-          return first['debug_id'] as String;
+      final objects = decoded['objects'];
+      if (objects is List && objects.isNotEmpty) {
+        final first = objects.first;
+        if (first is Map && first['debugId'] is String) {
+          return first['debugId'] as String;
         }
       }
 
-      Log.warn('No debug id found in variants for "$debugFilePath"');
+      Log.warn('No debug id found in objects for "$debugFilePath"');
       return null;
     } catch (e) {
       Log.warn('Exception while fetching debug id for "$debugFilePath": $e');
