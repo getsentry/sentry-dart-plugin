@@ -13,7 +13,7 @@ import 'src/symbol_maps/dart_symbol_map.dart';
 import 'src/utils/injector.dart';
 import 'src/utils/log.dart';
 import 'src/utils/extensions.dart';
-import 'src/utils/empty_source_warning.dart';
+import 'src/utils/source_map_warnings.dart';
 
 /// Class responsible to load the configurations and upload the
 /// debug symbols and source maps
@@ -50,6 +50,10 @@ class SentryDartPlugin {
 
       if (_configuration.uploadDebugSymbols) {
         await _executeCliForDebugSymbols();
+      } else if (_configuration.dartSymbolMapPath?.trim().isNotEmpty == true) {
+        Log.current.warn(
+            'Dart obfuscation map skipped: ${_configuration.dartSymbolMapPath}. '
+            'Set upload_debug_symbols to true to upload this map.');
       } else {
         Log.current.info('Debug symbol uploads disabled.');
       }
@@ -68,7 +72,6 @@ class SentryDartPlugin {
 
       if (_configuration.commits.toLowerCase() != 'false') {
         await _executeSetCommits(release);
-        Log.current.result('Commit association completed.');
       } else {
         Log.current.info('Commit association disabled.');
       }
@@ -121,21 +124,36 @@ class SentryDartPlugin {
       }
     }
 
-    await for (final path in debugSymbolPaths) {
-      if (await fs.directory(path).exists() || await fs.file(path).exists()) {
+    try {
+      await for (final path in debugSymbolPaths) {
+        if (await fs.directory(path).exists() || await fs.file(path).exists()) {
+          await submit(path);
+        }
+      }
+
+      for (final path in await _enumerateSymbolFiles()) {
         await submit(path);
       }
-    }
-
-    for (final path in await _enumerateSymbolFiles()) {
-      await submit(path);
+    } on CliFailure {
+      for (final entry in inputsByOutcome.entries) {
+        for (final path in entry.value) {
+          Log.current
+              .result('Debug symbols ($path): ${entry.key.description}.');
+        }
+      }
+      rethrow;
     }
 
     if (inputsByOutcome.isEmpty) {
       final message = 'Debug symbols skipped: no inputs found in '
-          '${_configuration.symbolsFolder} or ${_configuration.buildFilesFolder}.';
+          '"${_configuration.symbolsFolder}" or "${_configuration.buildFilesFolder}".';
+      const hint =
+          'Run the plugin after building. If you use --split-debug-info, '
+          'set symbols_path to that directory.';
       if (_configuration.debugSymbolsRequested) {
-        Log.current.warn(message);
+        Log.current.warn('$message $hint');
+      } else if (!_configuration.uploadSourceMaps) {
+        Log.current.result('$message $hint');
       } else {
         Log.current.info(message);
       }
@@ -234,7 +252,16 @@ class SentryDartPlugin {
       params.add('--ignore-missing');
     }
 
-    await _executeAndLog('Associate commits with $release', params);
+    var noCommits = false;
+    await _executeAndLog('Associate commits with $release', params,
+        onStdoutLine: (line) {
+      if (line.startsWith('No commits found. Leaving release alone.')) {
+        noCommits = true;
+      }
+    });
+    Log.current.result(noCommits
+        ? 'No new commits to associate.'
+        : 'Commit association completed.');
   }
 
   /// Returns every file inside [_configuration.webBuildFilesFolder] whose
@@ -295,7 +322,7 @@ class SentryDartPlugin {
         builder: (file) => file.absolute,
       );
 
-  Future<bool> _injectDebugIds() async {
+  Future<bool> _injectDebugIds(SourceMapWarnings warnings) async {
     List<String> params = [];
     if (_configuration.logLevel != null) {
       params.addAll(['--log-level', _configuration.logLevel!]);
@@ -319,12 +346,15 @@ class SentryDartPlugin {
     params.addAll(_baseCliParams());
 
     await _executeAndLog(
-        'Inject debug IDs in ${_configuration.webBuildFilesFolder}', params);
+        'Inject debug IDs in ${_configuration.webBuildFilesFolder}', params,
+        formatWarning: warnings.duringInjection);
     return true;
   }
 
-  Future<CliOutcome> _uploadSourceMaps(
-      {required String release, required String? dist}) async {
+  Future<void> _uploadSourceMaps(
+      {required String release,
+      required String? dist,
+      required SourceMapWarnings warnings}) async {
     List<String> params = [];
 
     _setUrlAndTokenAndLog(params);
@@ -373,14 +403,7 @@ class SentryDartPlugin {
 
     params.addAll(_baseCliParams());
 
-    return _executeAndLog(
-        'Upload web source maps from ${_configuration.webBuildFilesFolder}',
-        params,
-        sourceRoots: [
-          _configuration.webBuildFilesFolder,
-          if (_configuration.uploadSources) '.'
-        ],
-        urlPrefix: _webUrlPrefix);
+    await _runWebUpload(params, warnings);
   }
 
   String get _webUrlPrefix {
@@ -501,12 +524,10 @@ class SentryDartPlugin {
     _addWait(releaseJsFilesParams);
     _addUrlPrefix(releaseJsFilesParams);
 
-    final outcome = await _executeAndLog(
-        'Upload web source maps from ${_configuration.webBuildFilesFolder}',
-        releaseJsFilesParams,
-        sourceRoots: [_configuration.webBuildFilesFolder],
-        urlPrefix: _webUrlPrefix);
-    _reportWebUpload(outcome);
+    final fs = injector.get<FileSystem>();
+    final warnings = SourceMapWarnings(
+        fs, [_configuration.webBuildFilesFolder], _webUrlPrefix);
+    await _runWebUpload(releaseJsFilesParams, warnings);
 
     if (_configuration.uploadSources) {
       // upload source files (dart)
@@ -525,7 +546,7 @@ class SentryDartPlugin {
 
       final sourceOutcome = await _executeAndLog(
           'Upload Dart sources from lib', releaseDartFilesParams,
-          sourceRoots: ['lib'], urlPrefix: '~/lib/');
+          formatWarning: SourceMapWarnings(fs, ['lib'], '~/lib/').duringUpload);
       if (sourceOutcome == CliOutcome.noFiles) {
         Log.current
             .warn('Dart sources skipped: sentry-cli found no files in lib.');
@@ -537,24 +558,58 @@ class SentryDartPlugin {
 
   Future<void> _executeCliForSourceMaps(
       {required String release, required String? dist}) async {
-    final debugIdInjectionSucceeded = await _injectDebugIds();
+    final warnings = SourceMapWarnings(
+        injector.get<FileSystem>(),
+        [
+          _configuration.webBuildFilesFolder,
+          if (_configuration.uploadSources) '.',
+        ],
+        _webUrlPrefix);
+    final debugIdInjectionSucceeded = await _injectDebugIds(warnings);
     if (debugIdInjectionSucceeded) {
-      _reportWebUpload(await _uploadSourceMaps(release: release, dist: dist));
+      await _uploadSourceMaps(release: release, dist: dist, warnings: warnings);
     } else {
       final directory = _configuration.webBuildFilesFolder;
       final exists =
           await injector.get<FileSystem>().directory(directory).exists();
       final reason =
           exists ? 'no matching JavaScript files' : 'directory does not exist';
-      Log.current.warn('Web source maps skipped: $directory ($reason).');
+      final hint = exists
+          ? 'Check the build output and ignore_web_source_paths.'
+          : 'Build the web app first, or check build_path and web_build_path.';
+      Log.current.warn('Web source maps skipped: $directory ($reason). $hint');
     }
   }
 
-  void _reportWebUpload(CliOutcome outcome) {
+  Future<void> _runWebUpload(
+      List<String> params, SourceMapWarnings warnings) async {
     final path = _configuration.webBuildFilesFolder;
+    var inReport = false;
+    var sawScripts = false;
+    var sawMaps = false;
+    final outcome = await _executeAndLog(
+        'Upload web source maps from $path', params,
+        formatWarning: warnings.duringUpload, onStdoutLine: (line) {
+      if (line == 'Source Map Upload Report') inReport = true;
+      if (!inReport) return;
+      if (line == '  Scripts') sawScripts = true;
+      if (line == '  Source Maps' ||
+          (line.startsWith('    ') && line.contains(' (embedded sourcemap'))) {
+        sawMaps = true;
+      }
+    });
     if (outcome == CliOutcome.noFiles) {
       Log.current
           .warn('Web source maps skipped: sentry-cli found no files in $path.');
+    } else if (sawScripts && !sawMaps) {
+      final message =
+          'Web scripts ($path): ${outcome.description}. No source maps in the upload. '
+          'For Flutter, rebuild with flutter build web --source-maps.';
+      if (warnings.reportedMissingReference) {
+        Log.current.result(message);
+      } else {
+        Log.current.warn(message);
+      }
     } else {
       Log.current.result('Web source maps ($path): ${outcome.description}.');
     }
@@ -589,15 +644,13 @@ class SentryDartPlugin {
   }
 
   Future<CliOutcome> _executeAndLog(String operation, List<String> params,
-          {List<String>? sourceRoots, String urlPrefix = '~'}) =>
+          {Future<String?> Function(String)? formatWarning,
+          void Function(String)? onStdoutLine}) =>
       runCli(
           injector.get<ProcessManager>(), [_configuration.cliPath!, ...params],
           operation: operation,
-          ignoreWarning: sourceRoots == null
-              ? null
-              : EmptySourceWarning(
-                      injector.get<FileSystem>(), sourceRoots, urlPrefix)
-                  .matches);
+          onStdoutLine: onStdoutLine,
+          formatWarning: formatWarning);
 
   void _addWait(List<String> params) {
     if (_configuration.waitForProcessing) {

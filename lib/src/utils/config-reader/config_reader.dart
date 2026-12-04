@@ -24,8 +24,14 @@ abstract class ConfigReader {
         .debug('Searching for pubspec.yaml or sentry.properties config...');
 
     final pubspec = getPubspec();
-    final sentryConfig = pubspec['sentry'] as YamlMap?;
-    if (sentryConfig != null) {
+    final sentryConfig = pubspec['sentry'];
+    if (sentryConfig != null && sentryConfig is! YamlMap) {
+      throw ExitError(
+          1,
+          'Invalid pubspec.yaml: sentry must be a YAML mapping. '
+          'Indent the plugin settings under the sentry key.');
+    }
+    if (sentryConfig is YamlMap) {
       Log.current.debug('Found config from pubspec.yaml');
       pubspecReader = YamlConfigReader(sentryConfig);
     }
@@ -52,7 +58,7 @@ abstract class ConfigReader {
     }
   }
 
-  static dynamic getPubspec() {
+  static Map<dynamic, dynamic> getPubspec() {
     final file = injector.get<FileSystem>().file("pubspec.yaml");
     if (!file.existsSync()) {
       Log.current.error("Pubspec not found: ${file.absolute.path}");
@@ -60,7 +66,12 @@ abstract class ConfigReader {
     }
     final pubspecString = file.readAsStringSync();
     try {
-      return loadYaml(pubspecString);
+      final pubspec = loadYaml(pubspecString);
+      if (pubspec is! YamlMap) {
+        throw ExitError(1,
+            'pubspec.yaml must be a YAML mapping with keys such as name and version.');
+      }
+      return pubspec;
     } on YamlException catch (e) {
       final line = e.span?.start.line;
       throw ExitError(1,

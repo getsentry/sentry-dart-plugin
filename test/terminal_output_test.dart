@@ -53,6 +53,172 @@ sentry:
     errors = _Capture();
   });
 
+  test('keeps earlier debug symbol results when a later path fails', () async {
+    fs.directory('build/app/outputs').createSync(recursive: true);
+    fs.directory('build/app/intermediates').createSync(recursive: true);
+    processes.handleStart = (args) async => args.last == 'build/app/outputs'
+        ? child.MockProcess(0,
+            stdoutText: '> Uploaded 1 missing debug information file')
+        : child.MockProcess(17, stderrText: 'error: rejected');
+    expect(await run(options: ['upload_debug_symbols=true']), 17);
+    expect(
+        output.lines, contains('Debug symbols (build/app/outputs): uploaded.'));
+    expect(errors.lines.first, contains('build/app/intermediates'));
+    expect(errors.lines.first, contains('rejected'));
+    expect(errors.lines.join(), isNot(contains('Debug symbols skipped')));
+  });
+
+  test('reports when sentry-cli found no commits to associate', () async {
+    processes.handleStart = (args) async => args.contains('set-commits')
+        ? child.MockProcess(0,
+            stdoutText: 'No commits found. Leaving release alone. '
+                'If you believe there should be some, change commits range or initial depth and try again.')
+        : child.MockProcess(0);
+    expect(await run(options: ['commits=auto']), 0);
+    expect(output.lines, contains('No new commits to associate.'));
+    expect(output.lines, isNot(contains('Commit association completed.')));
+    expect(output.lines.last, 'Release finalized: demo@1.0.0');
+  });
+
+  for (final legacy in [false, true]) {
+    test('describes a scripts-only bundle once (legacy: $legacy)', () async {
+      fs.file('build/web/app.js').writeAsStringSync('console.log(42);');
+      String warning(String path) =>
+          '  - warning: could not determine a source map reference '
+          '(Could not auto-detect referenced sourcemap for $path)';
+      processes.handleStart = (args) async {
+        if (args.contains('inject')) {
+          return child.MockProcess(0, stdoutText: warning('build/web/app.js'));
+        }
+        if (args.contains('upload')) {
+          return child.MockProcess(0,
+              stdoutText: [
+                '> Uploaded files to Sentry',
+                'Source Map Upload Report',
+                '  Scripts',
+                '    ~/site/app.js (no sourcemap found)',
+                warning('~/site/app.js'),
+              ].join('\n'));
+        }
+        return child.MockProcess(0);
+      };
+      expect(
+          await run(options: [
+            'url_prefix=~/site',
+            'legacy_web_symbolication=$legacy'
+          ]),
+          0);
+      expect(
+          output.lines,
+          contains(
+              'Web scripts (build/web): uploaded. No source maps in the upload. '
+              'For Flutter, rebuild with flutter build web --source-maps.'));
+      expect(errors.lines, hasLength(1));
+      expect(
+          errors.lines.single,
+          legacy
+              ? 'Warning: No source map reference found for ~/site/app.js.'
+              : 'Warning: No source map reference found for build/web/app.js.');
+      expect(output.lines.last, 'Release finalized with 1 warning: demo@1.0.0');
+    });
+  }
+
+  for (final mapEntry in [
+    '    ~/app.js (embedded sourcemap, debug id 123)',
+    '  Source Maps\n    ~/bundle.map',
+  ]) {
+    test('recognizes bundled source maps in the report: $mapEntry', () async {
+      processes.handleStart = (args) async => args.contains('upload')
+          ? child.MockProcess(0,
+              stdoutText: [
+                '> Nothing to upload, all files are on the server',
+                'Source Map Upload Report',
+                '  Scripts',
+                mapEntry,
+              ].join('\n'))
+          : child.MockProcess(0);
+      expect(await run(), 0);
+      expect(output.lines,
+          contains('Web source maps (build/web): already on the server.'));
+      expect(errors.lines, isEmpty);
+    });
+  }
+
+  test('explains an empty default native build without raising a warning',
+      () async {
+    fs.file('pubspec.yaml').writeAsStringSync('''
+name: demo
+version: 1.0.0
+sentry:
+  org: org
+  project: project
+  auth_token: fixture-secret
+  commits: false
+''');
+    expect(await run(), 0);
+    expect(
+        output.lines,
+        anyElement(allOf(
+            contains('Debug symbols skipped'), contains('symbols_path'))));
+    expect(errors.lines, isEmpty);
+    expect(output.lines.last, 'Release finalized: demo@1.0.0');
+  });
+
+  test('explains why an explicitly configured Dart map was skipped', () async {
+    expect(await run(options: ['dart_symbol_map_path=artifacts/map.json']), 0);
+    expect(
+        errors.lines.single,
+        allOf(
+            contains('artifacts/map.json'), contains('upload_debug_symbols')));
+    expect(output.lines.last, 'Release finalized with 1 warning: demo@1.0.0');
+    expect(processes.commandLog.join(), isNot(contains('dart-symbol-map')));
+  });
+
+  test('warns about a scripts-only upload even when the CLI gives no warning',
+      () async {
+    processes.handleStart = (args) async => args.contains('upload')
+        ? child.MockProcess(0,
+            stdoutText: '> Uploaded files to Sentry\n'
+                'Source Map Upload Report\n  Scripts\n    ~/app.js (sourcemap at missing.map)')
+        : child.MockProcess(0);
+    expect(await run(level: 'warn'), 0);
+    expect(
+        errors.lines.single,
+        allOf(contains('Web scripts (build/web): uploaded.'),
+            contains('flutter build web --source-maps')));
+    expect(output.lines, isEmpty);
+  });
+
+  for (final entry in {
+    'sentry: private-value': 'sentry must be a YAML mapping',
+    'sentry:\n  upload_source_maps: "private-value"':
+        'sentry.upload_source_maps must be true or false',
+    '- private-value': 'pubspec.yaml must be a YAML mapping',
+  }.entries) {
+    test('reports invalid YAML configuration: ${entry.value}', () async {
+      fs.file('pubspec.yaml').writeAsStringSync(entry.key);
+      expect(await run(), 1);
+      expect(errors.lines.single, contains(entry.value));
+      expect(errors.lines.single, isNot(contains('private-value')));
+      expect(output.lines, isEmpty);
+      expect(processes.commandLog, isEmpty);
+    });
+  }
+
+  for (final count in [1, 2]) {
+    test('reports a fresh native upload of $count debug files', () async {
+      fs.directory('build/app/outputs').createSync(recursive: true);
+      processes.handleStart = (args) async => args.contains('debug-files')
+          ? child.MockProcess(0,
+              stdoutText: '> Uploaded $count missing debug '
+                  'information ${count == 1 ? 'file' : 'files'}')
+          : child.MockProcess(0);
+      expect(await run(options: ['upload_debug_symbols=true']), 0);
+      expect(output.lines,
+          contains('Debug symbols (build/app/outputs): uploaded.'));
+    });
+  }
+
   for (final level in [null, 'error', 'warn', 'info', 'debug', 'trace']) {
     test('clean web upload at ${level ?? "default"} level', () async {
       expect(await run(level: level), 0);
@@ -138,7 +304,8 @@ sentry:
       () async {
     expect(await run(options: ['web_build_path=missing']), 0);
     expect(errors.lines, [
-      'Warning: Web source maps skipped: build/missing (directory does not exist).'
+      'Warning: Web source maps skipped: build/missing (directory does not exist). '
+          'Build the web app first, or check build_path and web_build_path.'
     ]);
     expect(output.lines.last, 'Release finalized with 1 warning: demo@1.0.0');
     expect(output.lines.join(), isNot(contains('submitted')));

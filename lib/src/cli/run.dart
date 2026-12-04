@@ -14,6 +14,9 @@ final _warning =
 final _logTimestamp = RegExp(
     r'^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:\s*(?:[+-]\d{2}:?\d{2}|Z))?\s+');
 
+final _uploadedDebugFiles =
+    RegExp(r'^> Uploaded [1-9]\d* missing debug information files?$');
+
 enum CliOutcome {
   completed('completed'),
   uploaded('uploaded'),
@@ -89,7 +92,8 @@ Future<CliOutcome> runCli(
   required String operation,
   Map<String, String>? environment,
   StringSink? jsonOutput,
-  Future<bool> Function(String)? ignoreWarning,
+  void Function(String)? onStdoutLine,
+  Future<String?> Function(String)? formatWarning,
 }) async {
   final log = Log.current;
   var outcome = CliOutcome.completed;
@@ -105,13 +109,16 @@ Future<CliOutcome> runCli(
         .transform(const LineSplitter())) {
       if (!diagnostic) jsonOutput?.writeln(line);
       final clean = log.sanitize(line);
+      if (!diagnostic) onStdoutLine?.call(clean);
       if (!diagnostic &&
           (clean == '> No debug information files found' ||
               clean == '> Found 0 debug information files' ||
               clean == '> Nothing to upload')) {
         outcome = CliOutcome.noFiles;
       }
-      if (!diagnostic && clean == '> Uploaded files to Sentry') {
+      if (!diagnostic &&
+          (clean == '> Uploaded files to Sentry' ||
+              _uploadedDebugFiles.hasMatch(clean))) {
         outcome = CliOutcome.uploaded;
       } else if (!diagnostic &&
           clean == '> Nothing to upload, all files are on the server' &&
@@ -122,10 +129,10 @@ Future<CliOutcome> runCli(
       if (warning != null) {
         final message =
             clean.substring(warning.end).replaceFirst(_logTimestamp, '');
-        if (ignoreWarning != null && await ignoreWarning(message)) {
-          continue;
-        }
-        log.warn(message);
+        final formatted =
+            formatWarning == null ? message : await formatWarning(message);
+        if (formatted == null) continue;
+        log.warn(formatted);
       } else {
         log.debug(clean);
       }
