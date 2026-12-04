@@ -2,7 +2,7 @@
 
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 import socketserver
 import sys
 import threading
@@ -37,7 +37,11 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=self.server.shutdown).start()
             return
 
-        if self.isApi('/api/0/organizations/{}/chunk-upload/'.format(apiOrg)):
+        # Sentry CLI v4 looks up the organization's region URL first.
+        if self.isApi('/api/0/organizations/{}/'.format(apiOrg)):
+            self.writeJSON('{"id":"1","slug":"' + apiOrg + '","name":"' + apiOrg + '",'
+                           '"links":{"organizationUrl":"' + uri.geturl() + '","regionUrl":"' + uri.geturl() + '"}}')
+        elif self.isApi('/api/0/organizations/{}/chunk-upload/'.format(apiOrg)):
             self.writeJSON('{"url":"' + uri.geturl() + self.path + '",'
                            '"chunkSize":8388608,"chunksPerRequest":64,"maxFileSize":2147483648,'
                            '"maxRequestSize":33554432,"concurrency":1,"hashAlgorithm":"sha1","compression":["gzip"],'
@@ -77,7 +81,7 @@ class Handler(BaseHTTPRequestHandler):
             self.writeJSON(jsonResponse)
         elif self.isApi('api/0/projects/{}/{}/releases/'.format(apiOrg, apiProject)):
             self.writeJSONFile("integration-server-assets/release.json")
-        # sentry-cli 3.x creates releases via the organization endpoint.
+        # Sentry CLI 3.x and newer create releases via the organization endpoint.
         elif self.isApi('api/0/organizations/{}/releases/'.format(apiOrg)):
             self.writeJSONFile("integration-server-assets/release.json")
         elif self.isApi('/api/0/organizations/{}/releases/{}@{}/deploys/'.format(apiOrg, appIdentifier, version)):
@@ -137,7 +141,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def isApi(self, api: str):
         noQueryAPI = api.split('?')[0]
-        noQueryPath = self.path.split('?')[0]
+        # Sentry CLI v4 percent-encodes release versions, e.g. `@` as `%40`.
+        noQueryPath = unquote(self.path.split('?')[0])
         if noQueryPath.strip('/') == noQueryAPI.strip('/'):
             self.log_message("Matched API endpoint {}".format(api))
             return True

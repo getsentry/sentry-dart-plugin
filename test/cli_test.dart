@@ -17,7 +17,7 @@ void main() {
   final sources = currentCLISources;
   final platforms = HostPlatform.values;
   // These tests download the real binaries to verify the generated URLs and
-  // checksums. The Darwin universal binary alone takes close to 30s on CI.
+  // checksums. Each binary is over 100 MB.
   const downloadTimeout = Timeout(Duration(minutes: 2));
 
   for (var platform in platforms) {
@@ -32,7 +32,7 @@ void main() {
         null,
       );
       final suffix = platform.name.startsWith('windows') ? '.exe' : '';
-      expect(file, '.dart_tool/pub/bin/sentry_dart_plugin/sentry-cli$suffix');
+      expect(file, '.dart_tool/pub/bin/sentry_dart_plugin/sentry$suffix');
       expect(fs.file(file).existsSync(), isTrue);
     }, timeout: downloadTimeout);
 
@@ -44,18 +44,19 @@ void main() {
         platform,
         '.dart_tool/pub/bin/sentry_dart_plugin',
         'https://downloads.sentry-cdn.com/sentry-cli',
-        '2.0.0',
+        // v4 file names only exist for v4 versions.
+        '4.0.0',
       );
       final suffix = platform.name.startsWith('windows') ? '.exe' : '';
-      expect(file, '.dart_tool/pub/bin/sentry_dart_plugin/sentry-cli$suffix');
+      expect(file, '.dart_tool/pub/bin/sentry_dart_plugin/sentry$suffix');
       expect(fs.file(file).existsSync(), isTrue);
     }, timeout: downloadTimeout);
   }
 
   group('download failures', () {
-    const platform = HostPlatform.linux64bit;
+    const platform = HostPlatform.linuxX64;
     const directory = '.dart_tool/pub/bin/sentry_dart_plugin';
-    final body = utf8.encode('sentry-cli');
+    final body = utf8.encode('sentry');
     late MemoryFileSystem fs;
 
     setUp(() {
@@ -65,7 +66,7 @@ void main() {
 
     CLISetup setupWith(http.Response response, {required String hash}) {
       return CLISetup(
-        {platform: CLISource('sentry-cli-Linux-x86_64', '1.0.0', hash)},
+        {platform: CLISource('sentry-linux-x64', '1.0.0', hash)},
         httpClientFactory: () => MockClient((_) async => response),
       );
     }
@@ -81,7 +82,7 @@ void main() {
         throwsA(isA<Exception>()
             .having((e) => e.toString(), 'message', contains('HTTP 404'))),
       );
-      expect(fs.file('$directory/sentry-cli').existsSync(), isFalse);
+      expect(fs.file('$directory/sentry').existsSync(), isFalse);
     });
 
     test('throws and deletes the file on checksum mismatch', () async {
@@ -95,7 +96,7 @@ void main() {
         throwsA(isA<Exception>()
             .having((e) => e.toString(), 'message', contains('checksum'))),
       );
-      expect(fs.file('$directory/sentry-cli').existsSync(), isFalse);
+      expect(fs.file('$directory/sentry').existsSync(), isFalse);
     });
 
     test('succeeds when the checksum matches', () async {
@@ -108,5 +109,15 @@ void main() {
           platform, directory, 'https://example.com', null);
       expect(fs.file(file).readAsBytesSync(), body);
     });
+  });
+
+  test('download URL ignores a trailing slash in the prefix', () {
+    final source = CLISource('sentry-linux-x64', '4.0.0', 'hash');
+    expect(
+      source
+          .formatDownloadUrl('https://example.com/sentry-cli/', null)
+          .toString(),
+      'https://example.com/sentry-cli/4.0.0/sentry-linux-x64',
+    );
   });
 }
