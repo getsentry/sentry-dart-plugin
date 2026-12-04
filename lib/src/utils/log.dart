@@ -1,126 +1,152 @@
-// Source partly borrowed from: https://github.com/YehudaKremer/msix/blob/main/lib/src/utils/log.dart
-// MIT License
-
-// Copyright (c) 2022 Yehuda Kremer
-
-// Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files (the "Software"), to deal
-// in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-// copies of the Software, and to permit persons to whom the Software is
-// furnished to do so, subject to the following conditions:
-
-// The above copyright notice and this permission notice shall be included in all
-// copies or substantial portions of the Software.
-
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-// SOFTWARE.
-
+import 'dart:async';
 import 'dart:io';
-import 'package:ansicolor/ansicolor.dart';
 
-int _numberOfAllTasks = 11;
+enum _Level { error, warn, normal, info, debug, trace }
 
+/// One reporter per plugin invocation, including its asynchronous subprocesses.
 class Log {
-  static final _red = AnsiPen()..red(bold: true);
-  static final _yellow = AnsiPen()..yellow(bold: true);
-  static final _green = AnsiPen()..green(bold: true);
-  static final _blue = AnsiPen()..blue(bold: true);
-  static final _gray05 = AnsiPen()..gray(level: 0.5);
-  static final _gray09 = AnsiPen()..gray(level: 0.9);
-  static int _numberOfTasksCompleted = 0;
-  static int _lastMessageLength = 0;
+  Log({StringSink? output, StringSink? diagnostics})
+      : _output = output ?? stdout,
+        _diagnostics = diagnostics ?? stderr;
 
-  /// Log with colors.
-  Log();
+  final StringSink _output;
+  final StringSink _diagnostics;
+  _Level _level = _Level.normal;
+  int warnings = 0;
+  int failedUploads = 0;
+  List<void Function()>? _startup;
+  String? _token;
 
-  /// Information log with `white` color
-  static void info(String message) => _write(message, withColor: _gray09);
+  static Log get current => Zone.current[Log] as Log? ?? Log();
+  bool get verbose => _level.index >= _Level.debug.index;
+  bool get interactive =>
+      !Platform.environment.containsKey('CI') &&
+      _output is Stdout &&
+      (_output as Stdout).hasTerminal;
 
-  /// Error log with `red` color
-  static void error(String message) => _write(message, withColor: _red);
-
-  /// Warning log with `yellow` color
-  static void warn(String message) => _write(message, withColor: _yellow);
-
-  /// Success log with `green` color
-  static void success(String message) => _write(message, withColor: _green);
-
-  /// Link log with `blue` color
-  static void link(String message) => _write(message, withColor: _blue);
-
-  static void _write(String message, {required AnsiPen withColor}) {
-    stdout.writeln();
-    stdout.writeln(withColor(message));
+  Future<T> run<T>(Future<T> Function() action) {
+    _startup = [];
+    return runZoned(() async {
+      try {
+        return await action();
+      } finally {
+        flushStartup();
+      }
+    }, zoneValues: {Log: this});
   }
 
-  static void _renderProgressBar() {
-    stdout.writeCharCode(13);
-
-    stdout.write(_gray09('['));
-    var blueBars = '';
-    for (var z = _numberOfTasksCompleted; z > 0; z--) {
-      blueBars += '❚❚';
-    }
-    stdout.write(_blue(blueBars));
-    var grayBars = '';
-    for (var z = _numberOfAllTasks - _numberOfTasksCompleted; z > 0; z--) {
-      grayBars += '❚❚';
-    }
-    stdout.write(_gray05(grayBars));
-
-    stdout.write(_gray09(']'));
-    stdout.write(_gray09(
-        ' ${(_numberOfTasksCompleted * 100 / _numberOfAllTasks).floor()}%'));
+  /// Emits messages held back until the level was known, at the current
+  /// level. Call before reporting a failure that aborts configuration.
+  void flushStartup() {
+    final startup = _startup;
+    _startup = null;
+    startup?.forEach((emit) => emit());
   }
 
-  /// Info log on a new task
-  static void startingTask(String name) {
-    final emptyStr = _getlastMessageemptyStringLength();
-    _lastMessageLength = name.length;
-    _renderProgressBar();
-    stdout.write(_gray09(' $name..$emptyStr'));
+  void configure(String? level, String? token) {
+    _token = token;
+    // sentry-cli also accepts mixed case and the legacy Rust filter "off".
+    final name = level?.toLowerCase();
+    final levels = _Level.values.where((v) =>
+        v != _Level.normal && v.name == (name == 'off' ? 'error' : name));
+    if (level != null && levels.isEmpty) {
+      // Keep held messages; the caller flushes them at the default level.
+      throw ExitError(
+          2, 'Invalid log_level. Use error, warn, info, debug, or trace.');
+    }
+    _level = levels.isEmpty ? _Level.normal : levels.first;
+    flushStartup();
   }
 
-  /// Info log on a completed task
-  static void taskCompleted(String name) {
-    _numberOfTasksCompleted++;
-    stdout.writeCharCode(13);
-    stdout.write(_green('☑ '));
-    stdout.writeln(
-        '$name                                                             ');
-    if (_numberOfTasksCompleted >= _numberOfAllTasks) {
-      final emptyStr = _getlastMessageemptyStringLength();
-      _renderProgressBar();
-      stdout.writeln(emptyStr);
+  static final _authorization = RegExp(
+      r'(\b(?:(?:proxy-)?authorization|cookie|set-cookie):\s*).*',
+      caseSensitive: false);
+  static final _tokenArgument =
+      RegExp(r'''(--auth-token(?:["']?\s+|=)["']?)[^\s"']+''');
+  static final _control =
+      RegExp(r'\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]');
+
+  static final _httpUrl =
+      RegExp(r'''https?://[^\s"<>]+''', caseSensitive: false);
+  static final _requestQuery = RegExp(r'(\b[A-Z]+ /[^\s?]*)\?\S+( HTTP/\d)');
+
+  String sanitize(String text) {
+    var value = text
+        .replaceAll(_control, '')
+        .replaceAllMapped(_httpUrl, (match) {
+          final url = match[0]!;
+          if (!url.contains('@') && !url.contains('?') && !url.contains('#')) {
+            return url;
+          }
+          final uri = Uri.tryParse(url);
+          if (uri == null || uri.host.isEmpty) return '[REDACTED URL]';
+          return '${uri.origin}${uri.path}';
+        })
+        .replaceAllMapped(_requestQuery, (m) => '${m[1]}?[REDACTED]${m[2]}')
+        .replaceAllMapped(_authorization, (m) => '${m[1]}[REDACTED]')
+        .replaceAllMapped(_tokenArgument, (m) => '${m[1]}[REDACTED]');
+    final token = _token;
+    if (token != null && token.isNotEmpty) {
+      value = value.replaceAll(
+          token.length >= 8
+              ? token
+              : RegExp(
+                  '(?<![a-zA-Z0-9_])${RegExp.escape(token)}(?![a-zA-Z0-9_])'),
+          '[REDACTED]');
+    }
+    return value;
+  }
+
+  void _line(_Level level, String text, {String label = ''}) {
+    if (_startup != null && level != _Level.error) {
+      _startup!.add(() => _line(level, text, label: label));
+      return;
+    }
+    if (level.index > _level.index) return;
+    final sink = level.index <= _Level.warn.index ? _diagnostics : _output;
+    final color = sink is Stdout &&
+        sink.supportsAnsiEscapes &&
+        sink.hasTerminal &&
+        !Platform.environment.containsKey('CI') &&
+        !Platform.environment.containsKey('NO_COLOR');
+    final prefix = color && label.isNotEmpty
+        ? '\x1b[${level == _Level.error ? 31 : 33}m$label\x1b[0m'
+        : label;
+    sink.writeln('$prefix${sanitize(text)}');
+  }
+
+  void debug(String text) => _line(_Level.debug, text);
+  void info(String text) => _line(_Level.info, text);
+  void result(String text) => _line(_Level.normal, text);
+  void warn(String text) {
+    warnings++;
+    _line(_Level.warn, text, label: 'Warning: ');
+  }
+
+  void error(String text) => _line(_Level.error, text, label: 'Error: ');
+
+  void debugHint() {
+    if (!verbose) {
+      _line(_Level.error,
+          'For more detail, set SENTRY_LOG_LEVEL=debug and rerun the same command.');
     }
   }
 
-  static String _getlastMessageemptyStringLength() {
-    var emptyStr = '';
-    for (var i = 0; i < _lastMessageLength + 8; i++) {
-      emptyStr += ' ';
-    }
-    return emptyStr;
-  }
-
-  /// Logs the Process exitCode depending if it's an error
-  static void processExitCode(int exitCode) {
-    if (exitCode != 0) {
-      Log.error('exitCode: $exitCode');
-      throw ExitError(exitCode);
-    }
+  String get outcome {
+    final notes = [
+      if (failedUploads > 0)
+        '$failedUploads failed upload${failedUploads == 1 ? '' : 's'}',
+      if (warnings > 0) '$warnings warning${warnings == 1 ? '' : 's'}',
+    ];
+    return notes.isEmpty ? '' : ' with ${notes.join(' and ')}';
   }
 }
 
-// Thrown instead of exit() for testability.
-class ExitError {
+class ExitError implements Exception {
   final int code;
+  final String message;
+  ExitError(this.code, this.message);
 
-  ExitError(this.code);
+  @override
+  String toString() => message;
 }

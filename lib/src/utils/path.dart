@@ -11,13 +11,13 @@ Future<String?> resolveFilePath({
 }) async {
   final String? providedPath = rawPath?.trim();
   if (providedPath == null || providedPath.isEmpty) {
-    Log.warn(missingPathWarning);
+    Log.current.info(missingPathWarning);
     return null;
   }
 
   final File file = fs.file(providedPath);
   if (!await file.exists()) {
-    Log.warn(fileNotFoundWarning);
+    Log.current.warn(fileNotFoundWarning);
     return null;
   }
 
