@@ -127,11 +127,13 @@ class Configuration {
   /// Loads the configuration values
   Future<void> getConfigValues(List<String> cliArguments) async {
     final diagnostics = ConfigurationLog();
+    final pubspec = ConfigReader.getPubspec();
     loadConfig(
+      pubspec: pubspec,
       diagnostics: diagnostics,
       argsConfig: ConfigurationValues.fromArguments(cliArguments),
       fileConfig: ConfigurationValues.fromReader(
-          ConfigReader(sources: diagnostics.fileSources)),
+          ConfigReader(pubspec: pubspec, sources: diagnostics.fileSources)),
       platformEnvConfig: ConfigurationValues.fromPlatformEnvironment(
         Platform.environment,
       ),
@@ -148,8 +150,9 @@ class Configuration {
     required ConfigurationValues fileConfig,
     required ConfigurationValues platformEnvConfig,
     ConfigurationLog? diagnostics,
+    Map<dynamic, dynamic>? pubspec,
   }) {
-    final pubspec = ConfigReader.getPubspec();
+    pubspec ??= ConfigReader.getPubspec();
 
     final configValues = ConfigurationValues.merged(
       diagnostics: diagnostics,

@@ -145,6 +145,38 @@ void main() {
           await mapFile.readAsString(), jsonEncode(<String>['symbol', 'name']));
     });
 
+    for (final contents in ['{}', '{']) {
+      test('warns once for invalid map $contents across uploads and cleanup',
+          () async {
+        final map = await _createTempMapFile();
+        await map.writeAsString(contents);
+        final errors = StringBuffer();
+        final log = Log(output: StringBuffer(), diagnostics: errors);
+        var uploads = 0;
+        pm.handleStart = (args) async {
+          if (args.contains('dart-symbol-map')) {
+            return ++uploads == 1
+                ? MockProcess(0)
+                : MockProcess(17, stderrText: 'error: map rejected');
+          }
+          return MockProcess(0, stdoutText: _debugCheckJson('some-id'));
+        };
+
+        await expectLater(
+            log.run(() => DartSymbolMapUploader.addDebugIdMarkerAndUpload(
+                  config: _minimalConfig(),
+                  symbolMapPath: map.path,
+                  debugFilePaths: ['arm.symbols', 'arm64.symbols'],
+                )),
+            throwsA(isA<ExitError>().having((e) => e.code, 'exit code', 17)));
+        expect(uploads, 2);
+        expect(log.warnings, 1);
+        expect(errors.toString(),
+            contains(contents == '{}' ? 'not an array' : 'FormatException'));
+        expect(await map.readAsString(), contents);
+      });
+    }
+
     test('propagates non-zero exit codes via ExitError', () async {
       // First debug-id check succeeds, then the first upload fails.
       pm.exitCodes = <int>[0, 1];

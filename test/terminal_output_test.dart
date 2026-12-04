@@ -53,6 +53,20 @@ sentry:
     errors = _Capture();
   });
 
+  test('reports a missing pubspec once per run and still validates settings',
+      () async {
+    fs.file('pubspec.yaml').deleteSync();
+    for (var i = 0; i < 2; i++) {
+      errors.lines.clear();
+      expect(await run(options: ['project=']), 1);
+      expect(
+          errors.lines
+              .where((line) => line.startsWith('Error: Pubspec not found:')),
+          hasLength(1));
+      expect(errors.lines, anyElement(contains('Project is empty')));
+    }
+  });
+
   test('keeps earlier debug symbol results when a later path fails', () async {
     fs.directory('build/app/outputs').createSync(recursive: true);
     fs.directory('build/app/intermediates').createSync(recursive: true);

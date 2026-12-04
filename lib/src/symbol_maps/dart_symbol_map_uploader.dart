@@ -51,6 +51,7 @@ class DartSymbolMapUploader {
     final ProcessManager processManager = injector.get<ProcessManager>();
 
     final counts = <CliOutcome, int>{};
+    var canUpdateMarker = true;
 
     try {
       for (final String debugFilePath in debugFilePaths) {
@@ -60,14 +61,15 @@ class DartSymbolMapUploader {
           logLevel: config.logLevel,
           debugFilePath: debugFilePath,
         );
+        // A missing ID clears any marker from the previous pairing.
+        if (canUpdateMarker) {
+          canUpdateMarker = await _updateDebugIdMarkerInMapFile(
+              symbolMapPath, debugId == '' ? null : debugId);
+        }
         if (debugId != null && debugId.isNotEmpty) {
-          await _updateDebugIdMarkerInMapFile(symbolMapPath, debugId);
           Log.current
               .debug('Resolved debug id "$debugId" for "$debugFilePath".');
         } else {
-          // Clear any marker left by a previous iteration so this upload cannot
-          // be associated with the wrong debug file if debug-id lookup fails.
-          await _updateDebugIdMarkerInMapFile(symbolMapPath, null);
           Log.current.warn(
               'Could not resolve debug id for "$debugFilePath". Proceeding without map modification.');
         }
@@ -93,7 +95,9 @@ class DartSymbolMapUploader {
     } finally {
       // The marker is only an upload-time checksum discriminator. Remove it so
       // the user-provided obfuscation map is not left modified after the run.
-      await _updateDebugIdMarkerInMapFile(symbolMapPath, null);
+      if (canUpdateMarker) {
+        await _updateDebugIdMarkerInMapFile(symbolMapPath, null);
+      }
       // Report uploads that finished before a failure stopped the loop.
       for (final entry in counts.entries) {
         final count = entry.value;
@@ -175,8 +179,9 @@ class DartSymbolMapUploader {
   /// Reads the Dart symbol map at [mapPath] and updates the leading debug id
   /// marker. If [debugId] is non-null, the array starts with
   /// ["SENTRY_DEBUG_ID_MARKER", debugId]. If [debugId] is null, any previous
-  /// marker is removed.
-  static Future<void> _updateDebugIdMarkerInMapFile(
+  /// marker is removed. Returns false if the input is not a JSON array, so
+  /// subsequent pairings and cleanup skip marker edits on that map.
+  static Future<bool> _updateDebugIdMarkerInMapFile(
     String mapPath,
     String? debugId,
   ) async {
@@ -187,7 +192,7 @@ class DartSymbolMapUploader {
           Log.current.warn(
               "Cannot modify Dart symbol map: file does not exist at '$mapPath'.");
         }
-        return;
+        return true;
       }
 
       final String raw = await file.readAsString();
@@ -195,7 +200,7 @@ class DartSymbolMapUploader {
       if (decoded is! List) {
         Log.current.warn(
             'Cannot modify Dart symbol map: top-level JSON is not an array.');
-        return;
+        return false;
       }
 
       final List<dynamic> original = List<dynamic>.from(decoded);
@@ -205,7 +210,7 @@ class DartSymbolMapUploader {
           original.length >= 2 &&
           original[0] == _debugIdMarker &&
           original[1] == debugId) {
-        return;
+        return true;
       }
 
       final List<dynamic> tail =
@@ -226,6 +231,8 @@ class DartSymbolMapUploader {
       await file.writeAsString(jsonEncode(updated));
     } catch (e) {
       Log.current.warn('Failed to modify Dart symbol map before upload: $e');
+      return e is! FormatException;
     }
+    return true;
   }
 }

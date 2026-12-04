@@ -17,13 +17,14 @@ abstract class ConfigReader {
 
   /// This factory will try to load both pubspec.yaml and sentry.properties.
   /// If a sentry config key doesn't exist on pubspec.yaml it will use sentry.properties as fallback.
-  factory ConfigReader({Map<String, String>? sources}) {
+  factory ConfigReader(
+      {Map<dynamic, dynamic>? pubspec, Map<String, String>? sources}) {
     YamlConfigReader? pubspecReader;
 
     Log.current
         .debug('Searching for pubspec.yaml or sentry.properties config...');
 
-    final pubspec = getPubspec();
+    pubspec ??= getPubspec();
     final sentryConfig = pubspec['sentry'];
     if (sentryConfig != null && sentryConfig is! YamlMap) {
       throw ExitError(
