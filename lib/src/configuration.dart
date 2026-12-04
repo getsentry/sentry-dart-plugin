@@ -217,8 +217,22 @@ class Configuration {
       successful = false;
     }
 
+    final sentryCliVersion = this.sentryCliVersion;
+    if (sentryCliVersion != null && !_isV4OrNewer(sentryCliVersion)) {
+      Log.error(
+          "sentry_cli_version '$sentryCliVersion' is not supported. Set it to 4.0.0 or newer, or remove it to use the bundled Sentry CLI.");
+      successful = false;
+    }
+
     try {
-      injector.get<ProcessManager>().runSync([cliPath!, 'help']);
+      final result =
+          injector.get<ProcessManager>().runSync([cliPath!, '--version']);
+      final version = '${result.stdout ?? ''}'.trim();
+      if (result.exitCode != 0 || !_isV4OrNewer(version)) {
+        Log.error(
+            "'$cliPath' is not Sentry CLI v4 or newer ('--version' printed '$version'). Point bin_path at a v4 'sentry' binary, or remove bin_path to use the bundled Sentry CLI. See https://cli.sentry.dev/getting-started/");
+        successful = false;
+      }
     } on Exception catch (exception) {
       Log.error(
           'Sentry CLI is not available, please follow https://cli.sentry.dev/getting-started/ \n$exception');
@@ -229,6 +243,14 @@ class Configuration {
       Log.taskCompleted(taskName);
     }
     return successful;
+  }
+
+  /// Sentry CLI v4 prints a bare version, such as `4.0.0`. v3 prints
+  /// `sentry-cli 3.8.2`, and self-hosted Sentry's `sentry` command prints
+  /// `sentry, version 25.8.0`, so neither matches.
+  static bool _isV4OrNewer(String version) {
+    final major = RegExp(r'^(\d+)\.\d+\.\d+').firstMatch(version)?.group(1);
+    return major != null && int.parse(major) >= 4;
   }
 
   Future<void> _findAndSetCliPath() async {

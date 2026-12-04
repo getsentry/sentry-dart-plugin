@@ -65,7 +65,7 @@ void main() {
           final cliToUse = customCli ?? cli;
           final commonCommands = [
             if (!Platform.isWindows && customCli == null) 'chmod +x $cliToUse',
-            '$cliToUse help'
+            '$cliToUse --version'
           ];
 
           expect(pm.commandLog.take(commonCommands.length), commonCommands);
@@ -114,7 +114,7 @@ void main() {
 
           final commonCommands = [
             if (!Platform.isWindows) 'chmod +x $cli',
-            '$cli help'
+            '$cli --version'
           ];
           expect(pm.commandLog, commonCommands);
         });
@@ -423,6 +423,7 @@ void main() {
 
 class MockProcessManager implements ProcessManager {
   final commandLog = <String>[];
+  String versionOutput = '4.0.0';
   final commandEnvironmentLog = <Map<String, String>?>[];
 
   @override
@@ -451,7 +452,8 @@ class MockProcessManager implements ProcessManager {
       covariant Encoding? stdoutEncoding = systemEncoding,
       covariant Encoding? stderrEncoding = systemEncoding}) {
     commandLog.add(command.join(' '));
-    return ProcessResult(-1, 0, null, null);
+    return ProcessResult(
+        -1, 0, command.contains('--version') ? versionOutput : null, null);
   }
 
   @override

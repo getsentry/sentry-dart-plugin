@@ -78,7 +78,7 @@ void main() {
           final cliToUse = customCli ?? cli;
           final commonCommands = [
             if (!Platform.isWindows && customCli == null) 'chmod +x $cliToUse',
-            '$cliToUse help'
+            '$cliToUse --version'
           ];
 
           expect(pm.commandLog.take(commonCommands.length), commonCommands);
@@ -196,9 +196,35 @@ void main() {
 
           final commonCommands = [
             if (!Platform.isWindows) 'chmod +x $cli',
-            '$cli help'
+            '$cli --version'
           ];
           expect(pm.commandLog, commonCommands);
+        });
+
+        group('fails without Sentry CLI v4', () {
+          Future<void> expectFailure(String config) async {
+            configWriter.write('1.0.0', fileType,
+                ConfigFormatter.formatConfig(config, fileType, url));
+            expect(await plugin.run([]), 1);
+            expect(pm.commandLog.where((c) => c.contains('upload')), isEmpty);
+          }
+
+          for (final output in const [
+            'sentry-cli 3.8.2',
+            'sentry, version 25.8.0',
+          ]) {
+            test("when '--version' prints '$output'", () async {
+              pm.versionOutput = output;
+              await expectFailure('upload_debug_symbols: true');
+            });
+          }
+
+          test('when sentry_cli_version is older than 4.0.0', () async {
+            await expectFailure('''
+              upload_debug_symbols: true
+              sentry_cli_version: 3.8.2
+            ''');
+          });
         });
 
         test('defaults', () async {
@@ -598,6 +624,7 @@ void main() {
 
 class MockProcessManager implements ProcessManager {
   final commandLog = <String>[];
+  String versionOutput = '4.0.0';
   final commandEnvironmentLog = <Map<String, String>?>[];
   void Function(List<Object> command)? onStart;
   String Function(List<Object> command)? stdoutFor;
@@ -630,7 +657,8 @@ class MockProcessManager implements ProcessManager {
     commandLog.add(command.join(' '));
     commandEnvironmentLog.add(
         environment == null ? null : Map<String, String>.from(environment));
-    return ProcessResult(-1, 0, null, null);
+    return ProcessResult(
+        -1, 0, command.contains('--version') ? versionOutput : null, null);
   }
 
   @override
