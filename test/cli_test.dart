@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:file/file.dart';
+import 'package:file/local.dart';
 import 'package:file/memory.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -17,40 +18,35 @@ void main() {
   final sources = currentCLISources;
   final platforms = HostPlatform.values;
   // These tests download the real binaries to verify the generated URLs and
-  // checksums. Each binary is over 100 MB.
+  // checksums. Each binary is over 100 MB, which the in-memory file system
+  // copies on every write, so they use a temporary folder on disk.
   const downloadTimeout = Timeout(Duration(minutes: 2));
 
-  for (var platform in platforms) {
-    test(platform.name, () async {
-      final fs = MemoryFileSystem.test();
-      injector.registerSingleton<FileSystem>(() => fs, override: true);
-      final cliSetup = CLISetup(sources);
-      final file = await cliSetup.download(
-        platform,
-        '.dart_tool/pub/bin/sentry_dart_plugin',
-        'https://downloads.sentry-cdn.com/sentry-cli',
-        null,
-      );
-      final suffix = platform.name.startsWith('windows') ? '.exe' : '';
-      expect(file, '.dart_tool/pub/bin/sentry_dart_plugin/sentry$suffix');
-      expect(fs.file(file).existsSync(), isTrue);
-    }, timeout: downloadTimeout);
+  Future<void> expectDownload(HostPlatform platform, String? version) async {
+    const fs = LocalFileSystem();
+    injector.registerSingleton<FileSystem>(() => fs, override: true);
+    final tempDir = fs.systemTempDirectory.createTempSync('sentry_cli_test');
+    addTearDown(() => tempDir.deleteSync(recursive: true));
+    final directory = '${tempDir.path}/.dart_tool/pub/bin/sentry_dart_plugin';
 
-    test('version override', () async {
-      final fs = MemoryFileSystem.test();
-      injector.registerSingleton<FileSystem>(() => fs, override: true);
-      final cliSetup = CLISetup(sources);
-      final file = await cliSetup.download(
-        platform,
-        '.dart_tool/pub/bin/sentry_dart_plugin',
-        'https://downloads.sentry-cdn.com/sentry-cli',
-        // v4 file names only exist for v4 versions.
-        '4.0.0',
-      );
-      final suffix = platform.name.startsWith('windows') ? '.exe' : '';
-      expect(file, '.dart_tool/pub/bin/sentry_dart_plugin/sentry$suffix');
-      expect(fs.file(file).existsSync(), isTrue);
-    }, timeout: downloadTimeout);
+    final file = await CLISetup(sources).download(
+      platform,
+      directory,
+      'https://downloads.sentry-cdn.com/sentry-cli',
+      version,
+    );
+    final suffix = platform.name.startsWith('windows') ? '.exe' : '';
+    expect(file, '$directory/sentry$suffix');
+    expect(fs.file(file).existsSync(), isTrue);
+  }
+
+  for (var platform in platforms) {
+    test(platform.name, () => expectDownload(platform, null),
+        timeout: downloadTimeout);
+
+    // v4 file names only exist for v4 versions.
+    test('version override', () => expectDownload(platform, '4.0.0'),
+        timeout: downloadTimeout);
   }
 
   group('download failures', () {
