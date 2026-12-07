@@ -36,7 +36,7 @@ Future<void> uploadDartSymbolMap({
       await collectDebugFilesForDartMap(fs: fs, config: config);
 
   if (debugFiles.isEmpty) {
-    Log.warn(
+    Log.current.warn(
         'Skipping Dart symbol map uploads: no Flutter-relevant debug files found.');
     return;
   }

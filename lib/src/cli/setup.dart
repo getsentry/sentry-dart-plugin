@@ -45,7 +45,7 @@ class CLISetup {
     if (!await _check(source, file, versionOverride)) {
       final downloadUrl =
           source.formatDownloadUrl(downloadUrlPrefix, versionOverride);
-      Log.warn(
+      Log.current.warn(
           "Download Sentry CLI ${versionOverride ?? source.version} from '$downloadUrl' and update at path '${file.path}'.");
     }
   }
@@ -54,7 +54,7 @@ class CLISetup {
       String? versionOverride) async {
     final downloadUrl =
         source.formatDownloadUrl(downloadUrlPrefix, versionOverride);
-    Log.info(
+    Log.current.debug(
         "Downloading Sentry CLI ${versionOverride ?? source.version} from $downloadUrl to ${file.path}");
 
     final client = _httpClientFactory();
@@ -76,7 +76,7 @@ class CLISetup {
       throw Exception(
           "Failed to download Sentry CLI: downloaded file doesn't match the expected checksum.");
     }
-    Log.info("Sentry CLI downloaded successfully.");
+    Log.current.debug("Sentry CLI downloaded successfully.");
   }
 
   Future<bool> _check(
@@ -85,7 +85,7 @@ class CLISetup {
       return false;
     }
     if (versionOverride != null) {
-      Log.info(
+      Log.current.debug(
           "Sentry CLI binary checksum verification skipped due to version override.");
       return true;
     }
@@ -93,13 +93,13 @@ class CLISetup {
     final calculated = await _hash(file);
     final expected = source.hash;
     if (calculated != expected) {
-      Log.warn(
+      Log.current.warn(
           "Sentry CLI checksum mismatch on ${file.path} - expected $expected but got $calculated.");
       return false;
     }
 
-    Log.info(
-        "Sentry CLI binary checksum verification passed successfully (hash: $calculated).");
+    Log.current.debug(
+        "Verified sentry-cli ${source.version} at ${file.path} (SHA-256 $calculated).");
     return true;
   }
 
