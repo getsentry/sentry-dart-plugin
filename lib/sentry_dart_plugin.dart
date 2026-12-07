@@ -95,6 +95,7 @@ class SentryDartPlugin {
 
   Future<void> _executeCliForDebugSymbols() async {
     final inputsByOutcome = <CliOutcome, List<String>>{};
+    final emptyInputs = <String>[];
 
     List<String> params = [];
 
@@ -119,7 +120,9 @@ class SentryDartPlugin {
     Future<void> submit(String path) async {
       final outcome = await _executeAndLog(
           'Debug symbol upload for $path', [...params, path]);
-      if (outcome != CliOutcome.noFiles) {
+      if (outcome == CliOutcome.noFiles) {
+        emptyInputs.add(path);
+      } else {
         inputsByOutcome.putIfAbsent(outcome, () => []).add(path);
       }
     }
@@ -145,8 +148,11 @@ class SentryDartPlugin {
     }
 
     if (inputsByOutcome.isEmpty) {
-      final message = 'Debug symbols skipped: no inputs found in '
-          '"${_configuration.symbolsFolder}" or "${_configuration.buildFilesFolder}".';
+      final message = emptyInputs.isEmpty
+          ? 'Debug symbols skipped: no inputs found in '
+              '"${_configuration.symbolsFolder}" or "${_configuration.buildFilesFolder}".'
+          : 'Debug symbols skipped: sentry-cli found no debug information '
+              'files in ${emptyInputs.length == 1 ? emptyInputs.single : '${emptyInputs.length} input paths'}.';
       const hint =
           'Run the plugin after building. If you use --split-debug-info, '
           'set symbols_path to that directory.';

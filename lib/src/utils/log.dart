@@ -102,7 +102,9 @@ class Log {
       _startup!.add(() => _line(level, text, label: label));
       return;
     }
-    if (level.index > _level.index) return;
+    // Results stay visible at every level, so even a quiet run shows what
+    // reached Sentry.
+    if (level != _Level.normal && level.index > _level.index) return;
     final sink = level.index <= _Level.warn.index ? _diagnostics : _output;
     final color = sink is Stdout &&
         sink.supportsAnsiEscapes &&

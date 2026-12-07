@@ -55,23 +55,24 @@ class DartSymbolMapUploader {
 
     try {
       for (final String debugFilePath in debugFilePaths) {
-        final String? debugId = await _fetchDebugId(
+        final lookup = await _fetchDebugId(
           processManager: processManager,
           cliPath: cliPath,
           logLevel: config.logLevel,
           debugFilePath: debugFilePath,
         );
+        final debugId = lookup.id;
         // A missing ID clears any marker from the previous pairing.
         if (canUpdateMarker) {
-          canUpdateMarker = await _updateDebugIdMarkerInMapFile(
-              symbolMapPath, debugId == '' ? null : debugId);
+          canUpdateMarker =
+              await _updateDebugIdMarkerInMapFile(symbolMapPath, debugId);
         }
-        if (debugId != null && debugId.isNotEmpty) {
+        if (debugId != null) {
           Log.current
               .debug('Resolved debug id "$debugId" for "$debugFilePath".');
         } else {
-          Log.current.warn(
-              'Could not resolve debug id for "$debugFilePath". Proceeding without map modification.');
+          Log.current.warn('Could not resolve debug ID for $debugFilePath: '
+              '${lookup.reason}. Uploading the obfuscation map without it.');
         }
 
         Log.current.debug(
@@ -123,13 +124,14 @@ class DartSymbolMapUploader {
 
   /// Returns the debug id for the given [debugFilePath] by invoking:
   ///   sentry-cli debug-files check --json /debug_file_path
-  /// Returns null on failure.
-  static Future<String?> _fetchDebugId({
+  /// Returns the debug ID, or why it could not be read.
+  static Future<_DebugIdLookup> _fetchDebugId({
     required ProcessManager processManager,
     required String cliPath,
     required String debugFilePath,
     required String? logLevel,
   }) async {
+    _DebugIdLookup unresolved(String reason) => _DebugIdLookup(reason: reason);
     try {
       final stdoutBuffer = StringBuffer();
       await runCli(
@@ -145,32 +147,30 @@ class DartSymbolMapUploader {
           operation: 'Read debug ID for $debugFilePath',
           jsonOutput: stdoutBuffer);
       final String output = stdoutBuffer.toString().trim();
-      if (output.isEmpty) {
-        Log.current
-            .warn('Empty output when fetching debug id for "$debugFilePath"');
-        return null;
-      }
+      if (output.isEmpty) return unresolved('sentry-cli printed no output');
 
       final dynamic decoded = jsonDecode(output);
       if (decoded is! Map<String, dynamic>) {
-        Log.current.warn(
-            'Unexpected JSON when fetching debug id for "$debugFilePath"');
-        return null;
+        return unresolved('unexpected JSON from sentry-cli');
       }
 
       final variants = decoded['variants'];
       if (variants is List && variants.isNotEmpty) {
         final first = variants.first;
-        if (first is Map && first['debug_id'] is String) {
-          return first['debug_id'] as String;
+        if (first is Map) {
+          final id = first['debug_id'];
+          if (id is String && id.isNotEmpty) return _DebugIdLookup(id: id);
         }
       }
-
-      Log.current.warn('No debug id found in variants for "$debugFilePath"');
-      return null;
+      return unresolved('no debug ID in sentry-cli output');
+    } on CliFailure catch (e) {
+      return unresolved(e.cause == null
+          ? e.message
+          : 'sentry-cli exit ${e.code} (${e.cause})');
+    } on FormatException {
+      return unresolved('invalid JSON from sentry-cli');
     } catch (e) {
-      Log.current.debug('Debug ID lookup: $e');
-      return null;
+      return unresolved('$e');
     }
   }
 
@@ -235,4 +235,11 @@ class DartSymbolMapUploader {
     }
     return true;
   }
+}
+
+class _DebugIdLookup {
+  _DebugIdLookup({this.id, this.reason});
+
+  final String? id;
+  final String? reason;
 }

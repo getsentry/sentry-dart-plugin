@@ -14,6 +14,9 @@ final _warning =
 final _logTimestamp = RegExp(
     r'^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:\s*(?:[+-]\d{2}:?\d{2}|Z))?\s+');
 
+// sentry-cli log records print `  ERROR   <chrono local time> message`.
+final _errorRecord = RegExp(r'^\s*ERROR\s+');
+
 final _uploadedDebugFiles =
     RegExp(r'^> Uploaded [1-9]\d* missing debug information files?$');
 
@@ -28,7 +31,10 @@ enum CliOutcome {
 }
 
 class CliFailure extends ExitError {
-  CliFailure(super.code, super.message);
+  CliFailure(super.code, super.message, {this.cause});
+
+  /// The explanation sentry-cli gave for the failure.
+  final String? cause;
 }
 
 // Keep the explicit error and its indented cause chain independently of later
@@ -99,6 +105,7 @@ Future<CliOutcome> runCli(
   var outcome = CliOutcome.completed;
   final stderrDetails = _CliDiagnostics();
   final stdoutDetails = _CliDiagnostics();
+  final childErrors = <String>[];
 
   // The report lines below match sentry-cli 3.8.2 (lib/src/cli/_sources.dart).
   // If a newer CLI rewords them, the summary falls back to "completed".
@@ -124,6 +131,15 @@ Future<CliOutcome> runCli(
           clean == '> Nothing to upload, all files are on the server' &&
           outcome != CliOutcome.uploaded) {
         outcome = CliOutcome.alreadyPresent;
+      }
+      final errorRecord = _errorRecord.firstMatch(clean);
+      if (errorRecord != null) {
+        final message =
+            clean.substring(errorRecord.end).replaceFirst(_logTimestamp, '');
+        childErrors.add(message);
+        log.debug(clean);
+        (diagnostic ? stderrDetails : stdoutDetails).add(message);
+        continue;
       }
       final warning = _warning.firstMatch(clean);
       if (warning != null) {
@@ -163,8 +179,11 @@ Future<CliOutcome> runCli(
     if (code != 0) {
       final detail = _CliDiagnostics.describe(stderrDetails, stdoutDetails);
       throw CliFailure(
-          code, '$operation failed (sentry-cli exit $code).\n  $detail');
+          code, '$operation failed (sentry-cli exit $code).\n  $detail',
+          cause: detail);
     }
+    // A failed run reports these records as its cause instead.
+    childErrors.forEach(log.warn);
     return outcome;
   } on ProcessException catch (e) {
     throw CliFailure(1, '$operation failed: ${e.message}');

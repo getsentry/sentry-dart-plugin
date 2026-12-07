@@ -27,8 +27,8 @@ Check the artifact line to see what reached Sentry. The release can still finali
 | `log_level` | Output |
 | --- | --- |
 | Unset | Release and artifact results, warnings, and failures |
-| `error` | Failed operations, including best-effort uploads |
-| `warn` | Errors and warnings, including requested uploads skipped for missing inputs |
+| `error` | Release and artifact results, and failed operations, including best-effort uploads |
+| `warn` | Release and artifact results, errors, and warnings, including requested uploads skipped for missing inputs |
 | `info` | Default output plus configuration overrides and skipped optional steps |
 | `debug` | Resolved settings with their sources, sanitized commands, and detailed sentry-cli diagnostics |
 | `trace` | Debug output plus sentry-cli trace diagnostics |

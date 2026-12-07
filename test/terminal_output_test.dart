@@ -200,7 +200,7 @@ sentry:
         errors.lines.single,
         allOf(contains('Web scripts (build/web): uploaded.'),
             contains('flutter build web --source-maps')));
-    expect(output.lines, isEmpty);
+    expect(output.lines.last, 'Release finalized with 1 warning: demo@1.0.0');
   });
 
   for (final entry in {
@@ -237,13 +237,15 @@ sentry:
     test('clean web upload at ${level ?? "default"} level', () async {
       expect(await run(level: level), 0);
       expect(errors.lines, isEmpty);
-      if (level == 'error' || level == 'warn') {
-        expect(output.lines, isEmpty);
-        return;
-      }
       expect(output.lines, contains('Web source maps (build/web): completed.'));
       expect(output.lines.last, 'Release finalized: demo@1.0.0');
-      if (level == null) expect(output.lines.length, 3);
+      if (level == null || level == 'error' || level == 'warn') {
+        expect(output.lines, [
+          'Sentry release demo@1.0.0 (org/project)',
+          'Web source maps (build/web): completed.',
+          'Release finalized: demo@1.0.0',
+        ]);
+      }
       expect(output.lines.join(), isNot(contains('fixture-secret')));
       expect(output.lines.join(), isNot(matches(r'[\r\x1b]')));
       expect(output.lines.any((line) => line.startsWith('Running ')),
@@ -326,8 +328,8 @@ sentry:
     output.lines.clear();
     errors.lines.clear();
     expect(await run(level: 'error', options: ['web_build_path=missing']), 0);
-    expect(output.lines, isEmpty);
     expect(errors.lines, isEmpty);
+    expect(output.lines.last, 'Release finalized with 1 warning: demo@1.0.0');
   });
 
   test(
@@ -339,7 +341,7 @@ sentry:
             stderrDelay: const Duration(milliseconds: 10))
         : child.MockProcess(0);
     expect(await run(level: 'error'), 17);
-    expect(output.lines, isEmpty);
+    expect(output.lines, ['Sentry release demo@1.0.0 (org/project)']);
     expect(
         errors.lines.first,
         contains(
@@ -413,7 +415,10 @@ sentry:
                 '> Found 0 debug information files\n> No debug information files found\n')
         : child.MockProcess(0);
     expect(await run(options: ['upload_debug_symbols=true']), 0);
-    expect(errors.lines.single, startsWith('Warning: Debug symbols skipped:'));
+    expect(
+        errors.lines.single,
+        startsWith('Warning: Debug symbols skipped: sentry-cli found no debug '
+            'information files in build/app/outputs.'));
     expect(output.lines.join(), isNot(contains('Debug symbols (')));
   });
 
@@ -543,6 +548,73 @@ sentry:
     expect(errors.lines.join(), contains('invalid map'));
     expect(output.lines.last, contains('with 1 failed upload'));
   });
+
+  for (final level in [null, 'error', 'warn']) {
+    test(
+        'surfaces a sentry-cli ERROR log record from a successful run '
+        'at ${level ?? "default"}', () async {
+      processes.handleStart = (args) async => args.contains('upload')
+          ? child.MockProcess(0,
+              stdoutText: '> Uploaded files to Sentry',
+              stderrText: '  ERROR   2026-12-01 10:00:00.123456789 +01:00 '
+                  'Chunk upload failed for app.js.map')
+          : child.MockProcess(0);
+      expect(await run(level: level), 0);
+      expect(errors.lines, [
+        if (level != 'error') 'Warning: Chunk upload failed for app.js.map'
+      ]);
+      expect(output.lines.last, 'Release finalized with 1 warning: demo@1.0.0');
+    });
+  }
+
+  test(
+      'reports a sentry-cli ERROR log record of a failed run only as the cause',
+      () async {
+    processes.handleStart = (args) async => args.contains('upload')
+        ? child.MockProcess(1,
+            stderrText: '  ERROR   2026-12-01 10:00:00.123456789 +01:00 '
+                'Chunk upload failed for app.js.map')
+        : child.MockProcess(0);
+    expect(await run(), 1);
+    expect(errors.lines, [
+      'Error: Upload web source maps from build/web failed (sentry-cli exit 1).\n'
+          '  Chunk upload failed for app.js.map',
+      hint,
+    ]);
+  });
+
+  for (final entry in {
+    'a failed check':
+        child.MockProcess(3, stderrText: 'error: unsupported file'),
+    'missing variants': child.MockProcess(0, stdoutText: '{"variants":[]}'),
+  }.entries) {
+    test('explains an unresolved debug ID after ${entry.key} in one warning',
+        () async {
+      fs.file('symbols/app.android-arm64.symbols').createSync(recursive: true);
+      fs.file('map.json').writeAsStringSync('[]');
+      processes.handleStart = (args) async =>
+          args.contains('--json') ? entry.value : child.MockProcess(0);
+      expect(
+          await run(options: [
+            'upload_debug_symbols=true',
+            'symbols_path=symbols',
+            'dart_symbol_map_path=map.json'
+          ]),
+          0);
+      final debugIdWarnings =
+          errors.lines.where((line) => line.contains('debug ID')).toList();
+      expect(debugIdWarnings, hasLength(1));
+      expect(
+          debugIdWarnings.single,
+          allOf(
+              startsWith('Warning: Could not resolve debug ID for '),
+              contains('symbols/app.android-arm64.symbols: '),
+              contains(entry.key == 'a failed check'
+                  ? 'unsupported file'
+                  : 'no debug ID in sentry-cli output'),
+              endsWith('Uploading the obfuscation map without it.')));
+    });
+  }
 
   test(
       'recognizes child report warnings split across chunks and keeps diagnostic streams neutral',
