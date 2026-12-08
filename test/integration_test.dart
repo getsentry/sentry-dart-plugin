@@ -136,13 +136,21 @@ void main() async {
               ]));
           break;
         case 'web':
+          expect(
+              serverOutput,
+              anyElement(contains(
+                  'POST /api/0/organizations/sentry-sdks/artifactbundle/assemble/')));
           // `sentry sourcemap inject` prints each file with its debug id.
           expect(pluginOutput, anyElement(contains('main.dart.js → ')));
-          expect(pluginOutput, anyElement(contains('☑ uploading source maps')));
           break;
         case 'web-legacy':
           expect(pluginOutput, isNot(anyElement(contains('main.dart.js → '))));
-          expect(pluginOutput, anyElement(contains('☑ uploading source maps')));
+          expect(
+              serverOutput,
+              anyElement(contains(
+                  'POST /api/0/organizations/sentry-sdks/artifactbundle/assemble/')));
+          expect(pluginOutput,
+              anyElement(startsWith('Web source maps (build/web): ')));
           break;
         default:
           fail('Platform "$platform" missing from tests');
@@ -153,8 +161,9 @@ void main() async {
           platform == 'ipa' ||
           platform == 'apk' ||
           platform == 'appbundle') {
-        final hasSummary = pluginOutput.any(
-            (e) => e.contains('Dart symbol map upload summary: attempted='));
+        final hasSummary =
+            pluginOutput.any((e) => e.contains('Dart obfuscation map ('));
+        expect(debugSymbols, contains('obfuscation.map.json'));
         expect(hasSummary, isTrue,
             reason: 'Dart symbol map upload summary not found');
       }

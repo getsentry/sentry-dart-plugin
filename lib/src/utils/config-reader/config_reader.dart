@@ -17,15 +17,23 @@ abstract class ConfigReader {
 
   /// This factory will try to load both pubspec.yaml and sentry.properties.
   /// If a sentry config key doesn't exist on pubspec.yaml it will use sentry.properties as fallback.
-  factory ConfigReader() {
+  factory ConfigReader(
+      {Map<dynamic, dynamic>? pubspec, Map<String, String>? sources}) {
     YamlConfigReader? pubspecReader;
 
-    Log.info('Searching for pubspec.yaml or sentry.properties config...');
+    Log.current
+        .debug('Searching for pubspec.yaml or sentry.properties config...');
 
-    final pubspec = getPubspec();
-    final sentryConfig = pubspec['sentry'] as YamlMap?;
-    if (sentryConfig != null) {
-      Log.info('Found config from pubspec.yaml');
+    pubspec ??= getPubspec();
+    final sentryConfig = pubspec['sentry'];
+    if (sentryConfig != null && sentryConfig is! YamlMap) {
+      throw ExitError(
+          1,
+          'Invalid pubspec.yaml: sentry must be a YAML mapping. '
+          'Indent the plugin settings under the sentry key.');
+    }
+    if (sentryConfig is YamlMap) {
+      Log.current.debug('Found config from pubspec.yaml');
       pubspecReader = YamlConfigReader(sentryConfig);
     }
 
@@ -33,7 +41,7 @@ abstract class ConfigReader {
 
     final propertiesFile = injector.get<FileSystem>().file("sentry.properties");
     if (propertiesFile.existsSync()) {
-      Log.info('Found config from sentry.properties');
+      Log.current.debug('Found config from sentry.properties');
       // Loads properties class via string as there are issues loading the file
       // from path if run in the test suite
       final properties =
@@ -42,23 +50,34 @@ abstract class ConfigReader {
     }
 
     if (pubspecReader == null && propertiesReader == null) {
-      Log.info(
+      Log.current.debug(
           'No file config found. Reading values from arguments or environment.');
       return NoOpConfigReader();
     } else {
-      return FallbackConfigReader(pubspecReader, propertiesReader);
+      return FallbackConfigReader(pubspecReader, propertiesReader,
+          sources: sources);
     }
   }
 
-  static dynamic getPubspec() {
+  static Map<dynamic, dynamic> getPubspec() {
     final file = injector.get<FileSystem>().file("pubspec.yaml");
     if (!file.existsSync()) {
-      Log.error("Pubspec not found: ${file.absolute.path}");
+      Log.current.error("Pubspec not found: ${file.absolute.path}");
       return {};
     }
     final pubspecString = file.readAsStringSync();
-    final pubspec = loadYaml(pubspecString);
-    return pubspec;
+    try {
+      final pubspec = loadYaml(pubspecString);
+      if (pubspec is! YamlMap) {
+        throw ExitError(1,
+            'pubspec.yaml must be a YAML mapping with keys such as name and version.');
+      }
+      return pubspec;
+    } on YamlException catch (e) {
+      final line = e.span?.start.line;
+      throw ExitError(1,
+          'Invalid YAML in pubspec.yaml${line == null ? '' : ' at line ${line + 1}'}.');
+    }
   }
 }
 
@@ -66,7 +85,7 @@ extension Config on ConfigReader {
   T? get<T>(
       String name, String? deprecatedName, T? Function(String key) resolve) {
     if (deprecatedName != null && contains(deprecatedName)) {
-      Log.warn(
+      Log.current.warn(
           'Your config contains `$deprecatedName` which is deprecated. Consider switching to `$name`.');
     }
     if (contains(name)) {
