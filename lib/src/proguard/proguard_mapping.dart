@@ -87,7 +87,7 @@ Future<List<String>> findProguardMappings({
     if (await fs.file(explicitPath).exists()) {
       return [explicitPath];
     }
-    Log.warn(
+    Log.current.warn(
         "ProGuard mapping file not found at '$explicitPath' (proguard_mapping_path).");
     return [];
   }
