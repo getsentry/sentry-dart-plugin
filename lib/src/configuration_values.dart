@@ -23,6 +23,9 @@ class ConfigurationValues {
   final String? webBuildPath;
   final String? symbolsPath;
   final String? dartSymbolMapPath;
+  final bool? uploadProguard;
+  final String? proguardUuid;
+  final String? proguardMappingPath;
   final String? commits;
   final bool? ignoreMissing;
   final bool? finalizeRelease;
@@ -52,6 +55,9 @@ class ConfigurationValues {
     this.webBuildPath,
     this.symbolsPath,
     this.dartSymbolMapPath,
+    this.uploadProguard,
+    this.proguardUuid,
+    this.proguardMappingPath,
     this.commits,
     this.ignoreMissing,
     this.finalizeRelease,
@@ -108,6 +114,9 @@ class ConfigurationValues {
       webBuildPath: sentryArguments['web_build_path'],
       symbolsPath: sentryArguments['symbols_path'],
       dartSymbolMapPath: sentryArguments['dart_symbol_map_path'],
+      uploadProguard: boolFromString(sentryArguments['upload_proguard']),
+      proguardUuid: sentryArguments['proguard_uuid'],
+      proguardMappingPath: sentryArguments['proguard_mapping_path'],
       commits: sentryArguments['commits'],
       ignoreMissing: boolFromString(sentryArguments['ignore_missing']),
       finalizeRelease: boolFromString(sentryArguments['finalize_release']),
@@ -152,6 +161,9 @@ class ConfigurationValues {
       webBuildPath: configReader.getString('web_build_path'),
       symbolsPath: configReader.getString('symbols_path'),
       dartSymbolMapPath: configReader.getString('dart_symbol_map_path'),
+      uploadProguard: configReader.getBool('upload_proguard'),
+      proguardUuid: configReader.getString('proguard_uuid'),
+      proguardMappingPath: configReader.getString('proguard_mapping_path'),
       commits: configReader.getString('commits'),
       ignoreMissing: configReader.getBool('ignore_missing'),
       finalizeRelease: configReader.getBool('finalize_release'),
@@ -183,11 +195,16 @@ class ConfigurationValues {
     if (envLogLevel?.isEmpty ?? false) {
       envLogLevel = null;
     }
+    String? envProguardUuid = environment['SENTRY_PROGUARD_UUID'];
+    if (envProguardUuid?.isEmpty ?? false) {
+      envProguardUuid = null;
+    }
     return ConfigurationValues(
       release: envRelease,
       dist: envDist,
       sentryCliCdnUrl: envSentryCliCdnUrl,
       logLevel: envLogLevel,
+      proguardUuid: envProguardUuid,
     );
   }
 
@@ -251,6 +268,12 @@ class ConfigurationValues {
       dartSymbolMapPath: pick('dart_symbol_map_path', args.dartSymbolMapPath,
           file.dartSymbolMapPath,
           env: platformEnv.dartSymbolMapPath),
+      uploadProguard:
+          pick('upload_proguard', args.uploadProguard, file.uploadProguard),
+      proguardUuid: pick('proguard_uuid', args.proguardUuid, file.proguardUuid,
+          env: platformEnv.proguardUuid, variable: 'SENTRY_PROGUARD_UUID'),
+      proguardMappingPath: pick('proguard_mapping_path',
+          args.proguardMappingPath, file.proguardMappingPath),
       commits: pick('commits', args.commits, file.commits),
       ignoreMissing:
           pick('ignore_missing', args.ignoreMissing, file.ignoreMissing),
