@@ -6,7 +6,7 @@
 
 - Upload Android ProGuard/R8 mappings, so Java and Kotlin frames are deobfuscated without the Sentry Android Gradle Plugin by @lucas-zimerman in [#426](https://github.com/getsentry/sentry-dart-plugin/pull/426)
   - Requires `sentry_flutter` 10.8.0 or newer. On by default, with no extra build step: run `dart run sentry_dart_plugin` after your release build as usual.
-  - Only R8 builds are supported. ProGuard and DexGuard mappings are skipped.
+  - Works with R8, which Android Gradle Plugin uses by default. Mappings from the standalone ProGuard tool or DexGuard have no R8 map ID and are skipped.
   - New options: `upload_proguard` (default `true`), `proguard_mapping_path`, and `proguard_uuid` (or `SENTRY_PROGUARD_UUID`). If you already use the Sentry Android Gradle Plugin, set `upload_proguard: false`.
 - Improve terminal output for uploads and failures by @buenaflor in [#428](https://github.com/getsentry/sentry-dart-plugin/pull/428)
   - The default output shows the release, each upload's result, and the final release status. Warnings and failures go to stderr.
