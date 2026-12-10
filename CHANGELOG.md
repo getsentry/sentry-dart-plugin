@@ -4,18 +4,13 @@
 
 ### Features
 
-- Upload Android ProGuard/R8 mappings, so Java and Kotlin frames of Flutter apps are deobfuscated without the Sentry Android Gradle Plugin by @lucas-zimerman in [#426](https://github.com/getsentry/sentry-dart-plugin/pull/426)
-  - Requires `sentry_flutter` 10.8.0 or newer, which reports the matching ProGuard UUID at runtime.
-  - On by default: run `dart run sentry_dart_plugin` after `flutter build apk` or `flutter build appbundle` as usual. No extra build step is needed.
-  - Every `mapping.txt` under `build/app/outputs/mapping/` is uploaded under a UUID derived from its R8 map ID (`# pg_map_id`). R8 writes the same ID into the app, so each build flavor matches its own mapping.
-  - Mappings without an R8 map ID, such as ProGuard or DexGuard builds, are skipped. Use the Sentry Android Gradle Plugin for those.
-  - A failed mapping upload is logged and doesn't fail the run or block the release.
-  - New options: `upload_proguard` (default `true`) to turn the upload off, `proguard_mapping_path` to upload one specific mapping, and `proguard_uuid` (or `SENTRY_PROGUARD_UUID`) to upload under a fixed UUID that you also set as `SentryFlutterOptions.proguardUuid`.
-  - If you already use the Sentry Android Gradle Plugin, the SDK keeps reporting its UUID, so you can set `upload_proguard: false` to skip the extra upload.
+- Upload Android ProGuard/R8 mappings, so Java and Kotlin frames are deobfuscated without the Sentry Android Gradle Plugin by @lucas-zimerman in [#426](https://github.com/getsentry/sentry-dart-plugin/pull/426)
+  - Requires `sentry_flutter` 10.8.0 or newer. On by default, with no extra build step: run `dart run sentry_dart_plugin` after your release build as usual.
+  - Only R8 builds are supported. ProGuard and DexGuard mappings are skipped.
+  - New options: `upload_proguard` (default `true`), `proguard_mapping_path`, and `proguard_uuid` (or `SENTRY_PROGUARD_UUID`). If you already use the Sentry Android Gradle Plugin, set `upload_proguard: false`.
 - Improve terminal output for uploads and failures by @buenaflor in [#428](https://github.com/getsentry/sentry-dart-plugin/pull/428)
-  - The default output now shows the release, the result of each upload (uploaded, already on the server, or skipped with a reason), and the final release status. Warnings and failures go to stderr, with the cause reported by sentry-cli.
-  - `log_level` now also controls the plugin's own output: `info` adds configuration overrides, and `debug` adds resolved settings with their sources and sanitized sentry-cli commands. `error` and `warn` still print the release and upload results.
-  - Empty or whitespace-only Dart files no longer produce missing source map reference warnings.
+  - The default output shows the release, each upload's result, and the final release status. Warnings and failures go to stderr.
+  - `log_level` now also controls the plugin's own output. `info` adds configuration overrides, and `debug` adds resolved settings and sanitized sentry-cli commands.
 
 ## 3.6.0
 
