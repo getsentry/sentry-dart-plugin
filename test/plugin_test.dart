@@ -60,8 +60,11 @@ void main() {
   for (final url in const ['http://127.0.0.1', null]) {
     for (var fileType in fileTypes) {
       group('url: $url', () {
-        final commonArgs =
-            '${url == null ? '' : '--url http://127.0.0.1 '}--auth-token t';
+        final cliEnvironment = {
+          if (url != null) ...{'SENTRY_URL': url, 'SENTRY_HOST': url},
+          'SENTRY_AUTH_TOKEN': 't',
+          'SENTRY_FORCE_ENV_TOKEN': '1',
+        };
 
         Future<Iterable<String>> runWith(String version, String config,
             {String? customCli}) async {
@@ -75,10 +78,21 @@ void main() {
           final cliToUse = customCli ?? cli;
           final commonCommands = [
             if (!Platform.isWindows && customCli == null) 'chmod +x $cliToUse',
-            '$cliToUse help'
+            '$cliToUse --version'
           ];
 
           expect(pm.commandLog.take(commonCommands.length), commonCommands);
+          // The URL and token go to the CLI through the environment. Only
+          // `debug-files check` runs offline and gets none.
+          for (var i = commonCommands.length; i < pm.commandLog.length; i++) {
+            expect(
+              pm.commandEnvironmentLog[i],
+              pm.commandLog[i].contains(' debug-files check ')
+                  ? isNull
+                  : cliEnvironment,
+              reason: pm.commandLog[i],
+            );
+          }
           return pm.commandLog.skip(commonCommands.length);
         }
 
@@ -98,15 +112,62 @@ void main() {
           final commandLog = await runWith(version, config);
           const release = '$name@$version';
 
-          final args = '$commonArgs --log-level debug';
-          expect(commandLog, [
-            '$cli $args debug-files upload $orgAndProject --include-sources $buildDir/app/outputs',
-            '$cli $args releases $orgAndProject new $release',
-            '$cli --log-level debug sourcemaps inject $buildDir/web/file.js $orgAndProject',
-            '$cli $args sourcemaps upload --release $release $buildDir/web --ext js --ext map --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../ ./ --ext dart --ignore testdir/**/*.js $orgAndProject',
-            '$cli $args releases $orgAndProject set-commits $release --auto --ignore-missing',
-            '$cli $args releases $orgAndProject finalize $release'
+          const ll = ' --log-level debug';
+          final commands = commandLog.toList();
+          expect(commands, hasLength(6));
+          expect(commands.take(3), [
+            '$cli debug-files upload$ll $orgAndProject --include-sources --no-wait $buildDir/app/outputs',
+            '$cli release create $release$ll $orgAndProject',
+            '$cli sourcemap inject $buildDir/web --ignore testdir/**/*.js$ll',
           ]);
+          // With upload_sources, the maps are uploaded from a temporary copy
+          // that embeds the Dart sources.
+          final upload = commands[3].split(' ');
+          expect(upload.take(3), [cli, 'sourcemap', 'upload']);
+          expect(upload[3], contains('sentry_dart_plugin_web'));
+          expect(upload.skip(4).join(' '),
+              '--release $release --no-wait --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../ --ignore testdir/**/*.js$ll $orgAndProject');
+          expect(commands.skip(4), [
+            '$cli release set-commits $release$ll $orgAndProject --auto',
+            '$cli release finalize $release$ll $orgAndProject'
+          ]);
+        });
+
+        test('embeds Dart sources into the uploaded source maps', () async {
+          // Referenced as `../lib/foo.dart` by the map.
+          fs.file('lib/foo.dart')
+            ..createSync(recursive: true)
+            ..writeAsStringSync('void main() {}');
+          String? uploadedMap;
+          pm.onStart = (command) {
+            if (command.contains('upload') && command.contains('sourcemap')) {
+              final dir = fs.directory(command[3] as String);
+              uploadedMap = dir.childFile('file.js.map').readAsStringSync();
+              expect(dir.childFile('file.js').existsSync(), isTrue);
+            }
+          };
+
+          await runWith('1.0.0', '''
+            upload_debug_symbols: false
+            upload_sources: true
+            upload_source_maps: true
+          ''');
+
+          final sourceMap = jsonDecode(uploadedMap!) as Map<String, dynamic>;
+          expect(sourceMap['sourcesContent'], [
+            "document.querySelector('button')",
+            'void main() {}',
+            null,
+            null,
+          ]);
+          // The build output stays unchanged and the copy is deleted.
+          expect(fs.file('$buildDir/web/file.js.map').readAsStringSync(),
+              isNot(contains('void main')));
+          expect(
+              fs.systemTempDirectory
+                  .listSync()
+                  .where((e) => e.path.contains('sentry_dart_plugin_web')),
+              isEmpty);
         });
 
         test('ignores sourcemaps upload if no js files found', () async {
@@ -120,12 +181,12 @@ void main() {
           final commandLog = await runWith(version, config);
           const release = '$name@$version';
 
-          final args = '$commonArgs --log-level debug';
+          const ll = ' --log-level debug';
           expect(commandLog, [
-            '$cli $args debug-files upload $orgAndProject build/app/outputs',
-            '$cli $args releases $orgAndProject new $release',
-            '$cli $args releases $orgAndProject set-commits $release --auto --ignore-missing',
-            '$cli $args releases $orgAndProject finalize $release'
+            '$cli debug-files upload$ll $orgAndProject --no-wait build/app/outputs',
+            '$cli release create $release$ll $orgAndProject',
+            '$cli release set-commits $release$ll $orgAndProject --auto',
+            '$cli release finalize $release$ll $orgAndProject'
           ]);
         });
 
@@ -135,9 +196,35 @@ void main() {
 
           final commonCommands = [
             if (!Platform.isWindows) 'chmod +x $cli',
-            '$cli help'
+            '$cli --version'
           ];
           expect(pm.commandLog, commonCommands);
+        });
+
+        group('fails without Sentry CLI v4', () {
+          Future<void> expectFailure(String config) async {
+            configWriter.write('1.0.0', fileType,
+                ConfigFormatter.formatConfig(config, fileType, url));
+            expect(await plugin.run([]), 1);
+            expect(pm.commandLog.where((c) => c.contains('upload')), isEmpty);
+          }
+
+          for (final output in const [
+            'sentry-cli 3.8.2',
+            'sentry, version 25.8.0',
+          ]) {
+            test("when '--version' prints '$output'", () async {
+              pm.versionOutput = output;
+              await expectFailure('upload_debug_symbols: true');
+            });
+          }
+
+          test('when sentry_cli_version is older than 4.0.0', () async {
+            await expectFailure('''
+              upload_debug_symbols: true
+              sentry_cli_version: 3.8.2
+            ''');
+          });
         });
 
         test('defaults', () async {
@@ -146,10 +233,10 @@ void main() {
           const release = '$name@$version';
 
           expect(commandLog, [
-            '$cli $commonArgs debug-files upload $orgAndProject $buildDir/app/outputs',
-            '$cli $commonArgs releases $orgAndProject new $release',
-            '$cli $commonArgs releases $orgAndProject set-commits $release --auto',
-            '$cli $commonArgs releases $orgAndProject finalize $release'
+            '$cli debug-files upload $orgAndProject --no-wait $buildDir/app/outputs',
+            '$cli release create $release $orgAndProject',
+            '$cli release set-commits $release $orgAndProject --auto',
+            '$cli release finalize $release $orgAndProject'
           ]);
         });
 
@@ -176,7 +263,7 @@ void main() {
           }
 
           Iterable<String> uploads(Iterable<String> commandLog) =>
-              commandLog.where((c) => c.contains('upload-proguard'));
+              commandLog.where((c) => c.contains('proguard upload'));
 
           setUp(() {
             writeMapping(mapping, mapId);
@@ -186,11 +273,11 @@ void main() {
             final commandLog = await runWith(version, '');
 
             expect(commandLog, [
-              '$cli $commonArgs debug-files upload $orgAndProject $buildDir/app/outputs',
-              '$cli $commonArgs upload-proguard $orgAndProject --uuid $mapIdUuid $mapping',
-              '$cli $commonArgs releases $orgAndProject new $release',
-              '$cli $commonArgs releases $orgAndProject set-commits $release --auto',
-              '$cli $commonArgs releases $orgAndProject finalize $release'
+              '$cli debug-files upload $orgAndProject --no-wait $buildDir/app/outputs',
+              '$cli proguard upload $orgAndProject --uuid $mapIdUuid $mapping',
+              '$cli release create $release $orgAndProject',
+              '$cli release set-commits $release $orgAndProject --auto',
+              '$cli release finalize $release $orgAndProject'
             ]);
           });
 
@@ -205,8 +292,8 @@ void main() {
             final commandLog = await runWith(version, '');
 
             expect(uploads(commandLog), [
-              '$cli $commonArgs upload-proguard $orgAndProject --uuid 072e7281-9c81-34d3-8619-c4ae24deb47b $free',
-              '$cli $commonArgs upload-proguard $orgAndProject --uuid $mapIdUuid $mapping',
+              '$cli proguard upload $orgAndProject --uuid 072e7281-9c81-34d3-8619-c4ae24deb47b $free',
+              '$cli proguard upload $orgAndProject --uuid $mapIdUuid $mapping',
             ]);
           });
 
@@ -218,7 +305,7 @@ void main() {
             final commandLog = await runWith(version, '');
 
             expect(uploads(commandLog), [
-              '$cli $commonArgs upload-proguard $orgAndProject --uuid $mapIdUuid $mapping',
+              '$cli proguard upload $orgAndProject --uuid $mapIdUuid $mapping',
             ]);
           });
 
@@ -239,15 +326,13 @@ void main() {
                 'f9245ea8f32c0d479b2e12eac7d01f87792e3464ee8d263e8a365d7651196605',
                 modified: DateTime(2026, 1, 2));
             fs.file(mapping).setLastModifiedSync(DateTime(2026, 1, 1));
-            pm.failCommandsContaining = 'upload-proguard';
+            pm.failCommandsContaining = 'proguard upload';
 
             final commandLog = await runWith(version, '');
 
             expect(uploads(commandLog), hasLength(2));
-            expect(
-                commandLog,
-                contains(
-                    '$cli $commonArgs releases $orgAndProject finalize $release'));
+            expect(commandLog,
+                contains('$cli release finalize $release $orgAndProject'));
           });
 
           test('retries a shared map ID with the next mapping after a failure',
@@ -260,8 +345,8 @@ void main() {
             final commandLog = await runWith(version, '');
 
             expect(uploads(commandLog), [
-              '$cli $commonArgs upload-proguard $orgAndProject --uuid $mapIdUuid $mapping',
-              '$cli $commonArgs upload-proguard $orgAndProject --uuid $mapIdUuid $copy',
+              '$cli proguard upload $orgAndProject --uuid $mapIdUuid $mapping',
+              '$cli proguard upload $orgAndProject --uuid $mapIdUuid $copy',
             ]);
           });
 
@@ -278,12 +363,10 @@ void main() {
             final commandLog = await runWith(version, '');
 
             expect(uploads(commandLog), [
-              '$cli $commonArgs upload-proguard $orgAndProject --uuid $mapIdUuid $mapping',
+              '$cli proguard upload $orgAndProject --uuid $mapIdUuid $mapping',
             ]);
-            expect(
-                commandLog,
-                contains(
-                    '$cli $commonArgs releases $orgAndProject finalize $release'));
+            expect(commandLog,
+                contains('$cli release finalize $release $orgAndProject'));
           });
 
           test('uploads the mapping at proguard_mapping_path', () async {
@@ -293,7 +376,7 @@ void main() {
                 version, 'proguard_mapping_path: custom/mapping.txt');
 
             expect(uploads(commandLog), [
-              '$cli $commonArgs upload-proguard $orgAndProject --uuid 072e7281-9c81-34d3-8619-c4ae24deb47b custom/mapping.txt',
+              '$cli proguard upload $orgAndProject --uuid 072e7281-9c81-34d3-8619-c4ae24deb47b custom/mapping.txt',
             ]);
           });
 
@@ -301,7 +384,7 @@ void main() {
             final commandLog = await runWith(version, 'proguard_uuid: $uuid');
 
             expect(uploads(commandLog), [
-              '$cli $commonArgs upload-proguard $orgAndProject --uuid $uuid $mapping',
+              '$cli proguard upload $orgAndProject --uuid $uuid $mapping',
             ]);
           });
 
@@ -315,10 +398,8 @@ void main() {
 
             expect(uploads(commandLog), isEmpty);
             // The release is still created.
-            expect(
-                commandLog,
-                contains(
-                    '$cli $commonArgs releases $orgAndProject new $release'));
+            expect(commandLog,
+                contains('$cli release create $release $orgAndProject'));
           });
 
           test('uploads proguard_mapping_path under proguard_uuid', () async {
@@ -329,7 +410,7 @@ void main() {
             ''');
 
             expect(uploads(commandLog), [
-              '$cli $commonArgs upload-proguard $orgAndProject --uuid $uuid custom/mapping.txt',
+              '$cli proguard upload $orgAndProject --uuid $uuid custom/mapping.txt',
             ]);
           });
 
@@ -339,7 +420,7 @@ void main() {
                 await runWith(version, 'upload_debug_symbols: false');
 
             expect(commandLog.first,
-                '$cli $commonArgs upload-proguard $orgAndProject --uuid $mapIdUuid $mapping');
+                '$cli proguard upload $orgAndProject --uuid $mapIdUuid $mapping');
           });
 
           for (final config in [
@@ -369,10 +450,10 @@ void main() {
           const release = '$name@$version';
 
           expect(commandLog, [
-            '$customCliPath $commonArgs debug-files upload $orgAndProject $buildDir/app/outputs',
-            '$customCliPath $commonArgs releases $orgAndProject new $release',
-            '$customCliPath $commonArgs releases $orgAndProject set-commits $release --auto',
-            '$customCliPath $commonArgs releases $orgAndProject finalize $release'
+            '$customCliPath debug-files upload $orgAndProject --no-wait $buildDir/app/outputs',
+            '$customCliPath release create $release $orgAndProject',
+            '$customCliPath release set-commits $release $orgAndProject --auto',
+            '$customCliPath release finalize $release $orgAndProject'
           ]);
         });
 
@@ -397,10 +478,10 @@ void main() {
               const release = '$name@$version';
 
               expect(commandLog, [
-                '$cli $commonArgs debug-files upload $orgAndProject $buildDir/app/outputs',
-                '$cli $commonArgs releases $orgAndProject new $release',
-                '$cli $commonArgs releases $orgAndProject set-commits $release $expectedArgs',
-                '$cli $commonArgs releases $orgAndProject finalize $release'
+                '$cli debug-files upload $orgAndProject --no-wait $buildDir/app/outputs',
+                '$cli release create $release $orgAndProject',
+                '$cli release set-commits $release $orgAndProject $expectedArgs',
+                '$cli release finalize $release $orgAndProject'
               ]);
             });
           }
@@ -412,9 +493,9 @@ void main() {
             const release = '$name@$version';
 
             expect(commandLog, [
-              '$cli $commonArgs debug-files upload $orgAndProject $buildDir/app/outputs',
-              '$cli $commonArgs releases $orgAndProject new $release',
-              '$cli $commonArgs releases $orgAndProject finalize $release'
+              '$cli debug-files upload $orgAndProject --no-wait $buildDir/app/outputs',
+              '$cli release create $release $orgAndProject',
+              '$cli release finalize $release $orgAndProject'
             ]);
           });
         });
@@ -425,9 +506,9 @@ void main() {
           const release = '$name@$version';
 
           expect(commandLog, [
-            '$cli $commonArgs debug-files upload $orgAndProject $buildDir/app/outputs',
-            '$cli $commonArgs releases $orgAndProject new $release',
-            '$cli $commonArgs releases $orgAndProject set-commits $release --auto',
+            '$cli debug-files upload $orgAndProject --no-wait $buildDir/app/outputs',
+            '$cli release create $release $orgAndProject',
+            '$cli release set-commits $release $orgAndProject --auto',
           ]);
         });
 
@@ -441,6 +522,14 @@ void main() {
               .writeAsStringSync('fake');
           final mapFile = fs.file('obfuscation.map.json')
             ..writeAsStringSync('[]');
+          const debugId = '29267f0e-9516-7c5b-7f53-a9d491e125f2';
+          pm.stdoutFor = (command) => command.contains('check')
+              ? jsonEncode({
+                  'objects': [
+                    {'debugId': debugId}
+                  ]
+                })
+              : '';
 
           final config = '''
             upload_debug_symbols: true
@@ -456,41 +545,34 @@ void main() {
           );
           expect(uploadIndex, isNonNegative);
           final uploadCommand = pm.commandLog[uploadIndex];
-          const dartSymbolMapArgs = '--auth-token t --log-level debug ';
-          final relStart =
-              '$cli ${dartSymbolMapArgs}dart-symbol-map upload $orgAndProject ${mapFile.path} ';
-          final absStart =
-              '$cli ${dartSymbolMapArgs}dart-symbol-map upload $orgAndProject ${fs.file(mapFile.path).absolute.path} ';
+          const uploadArgs =
+              'dart-symbol-map upload --debug-id $debugId --log-level debug $orgAndProject';
           expect(
-            (uploadCommand.startsWith(relStart) ||
-                    uploadCommand.startsWith(absStart)) &&
-                uploadCommand
-                    .endsWith('$buildDir/app/outputs/app-release.symbols'),
-            isTrue,
+            [
+              '$cli $uploadArgs ${mapFile.path}',
+              '$cli $uploadArgs ${fs.file(mapFile.path).absolute.path}',
+            ],
+            contains(uploadCommand),
           );
-          expect(uploadCommand.contains('--url'), isFalse);
-          expect(
-            pm.commandEnvironmentLog[uploadIndex],
-            url == null ? isNull : {'SENTRY_URL': url},
-          );
+          expect(pm.commandEnvironmentLog[uploadIndex], cliEnvironment);
 
           // Ensure other expected commands still present
           expect(
               commandLog,
               contains(
-                  '$cli $commonArgs --log-level debug debug-files upload $orgAndProject $buildDir/app/outputs'));
+                  '$cli debug-files upload --log-level debug $orgAndProject --no-wait $buildDir/app/outputs'));
           expect(
               commandLog,
               contains(
-                  '$cli $commonArgs --log-level debug releases $orgAndProject new $release'));
+                  '$cli release create $release --log-level debug $orgAndProject'));
           expect(
               commandLog,
               contains(
-                  '$cli $commonArgs --log-level debug releases $orgAndProject set-commits $release --auto'));
+                  '$cli release set-commits $release --log-level debug $orgAndProject --auto'));
           expect(
               commandLog,
               contains(
-                  '$cli $commonArgs --log-level debug releases $orgAndProject finalize $release'));
+                  '$cli release finalize $release --log-level debug $orgAndProject'));
         });
 
         group('release', () {
@@ -504,13 +586,13 @@ void main() {
             ''';
             final commandLog = await runWith(version, config);
 
-            final args = commonArgs;
+            const ll = '';
             expect(commandLog, [
-              '$cli $args releases $orgAndProject new $release',
-              '$cli sourcemaps inject build/web/file.js $orgAndProject',
-              '$cli $args sourcemaps upload --release $release $buildDir/web --ext js --ext map --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../ $orgAndProject',
-              '$cli $args releases $orgAndProject set-commits $release --auto',
-              '$cli $args releases $orgAndProject finalize $release'
+              '$cli release create $release$ll $orgAndProject',
+              '$cli sourcemap inject $buildDir/web$ll',
+              '$cli sourcemap upload $buildDir/web --release $release --no-wait --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../$ll $orgAndProject',
+              '$cli release set-commits $release$ll $orgAndProject --auto',
+              '$cli release finalize $release$ll $orgAndProject'
             ]);
           });
 
@@ -525,13 +607,13 @@ void main() {
             ''';
             final commandLog = await runWith(version, config);
 
-            final args = commonArgs;
+            const ll = '';
             expect(commandLog, [
-              '$cli $args releases $orgAndProject new $configRelease',
-              '$cli sourcemaps inject build/web/file.js $orgAndProject',
-              '$cli $args sourcemaps upload --release $configRelease $buildDir/web --ext js --ext map --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../ $orgAndProject',
-              '$cli $args releases $orgAndProject set-commits $configRelease --auto',
-              '$cli $args releases $orgAndProject finalize $configRelease'
+              '$cli release create $configRelease$ll $orgAndProject',
+              '$cli sourcemap inject $buildDir/web$ll',
+              '$cli sourcemap upload $buildDir/web --release $configRelease --no-wait --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../$ll $orgAndProject',
+              '$cli release set-commits $configRelease$ll $orgAndProject --auto',
+              '$cli release finalize $configRelease$ll $orgAndProject'
             ]);
           });
         });
@@ -548,13 +630,13 @@ void main() {
             ''';
             final commandLog = await runWith(versionWithBuild, config);
 
-            final args = commonArgs;
+            const ll = '';
             expect(commandLog, [
-              '$cli $args releases $orgAndProject new $release',
-              '$cli sourcemaps inject build/web/file.js $orgAndProject',
-              '$cli $args sourcemaps upload --release $release --dist $build $buildDir/web --ext js --ext map --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../ $orgAndProject',
-              '$cli $args releases $orgAndProject set-commits $release --auto',
-              '$cli $args releases $orgAndProject finalize $release'
+              '$cli release create $release$ll $orgAndProject',
+              '$cli sourcemap inject $buildDir/web$ll',
+              '$cli sourcemap upload $buildDir/web --release $release --dist $build --no-wait --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../$ll $orgAndProject',
+              '$cli release set-commits $release$ll $orgAndProject --auto',
+              '$cli release finalize $release$ll $orgAndProject'
             ]);
           });
 
@@ -570,13 +652,13 @@ void main() {
             ''';
             final commandLog = await runWith(version, config);
 
-            final args = commonArgs;
+            const ll = '';
             expect(commandLog, [
-              '$cli $args releases $orgAndProject new $configRelease',
-              '$cli sourcemaps inject build/web/file.js $orgAndProject',
-              '$cli $args sourcemaps upload --release $configRelease $buildDir/web --ext js --ext map --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../ $orgAndProject',
-              '$cli $args releases $orgAndProject set-commits $configRelease --auto',
-              '$cli $args releases $orgAndProject finalize $configRelease'
+              '$cli release create $configRelease$ll $orgAndProject',
+              '$cli sourcemap inject $buildDir/web$ll',
+              '$cli sourcemap upload $buildDir/web --release $configRelease --no-wait --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../$ll $orgAndProject',
+              '$cli release set-commits $configRelease$ll $orgAndProject --auto',
+              '$cli release finalize $configRelease$ll $orgAndProject'
             ]);
           });
 
@@ -592,13 +674,13 @@ void main() {
             ''';
             final commandLog = await runWith(version, config);
 
-            final args = commonArgs;
+            const ll = '';
             expect(commandLog, [
-              '$cli $args releases $orgAndProject new $release',
-              '$cli sourcemaps inject build/web/file.js $orgAndProject',
-              '$cli $args sourcemaps upload --release $release --dist $configDist $buildDir/web --ext js --ext map --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../ $orgAndProject',
-              '$cli $args releases $orgAndProject set-commits $release --auto',
-              '$cli $args releases $orgAndProject finalize $release'
+              '$cli release create $release$ll $orgAndProject',
+              '$cli sourcemap inject $buildDir/web$ll',
+              '$cli sourcemap upload $buildDir/web --release $release --dist $configDist --no-wait --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../$ll $orgAndProject',
+              '$cli release set-commits $release$ll $orgAndProject --auto',
+              '$cli release finalize $release$ll $orgAndProject'
             ]);
           });
 
@@ -617,13 +699,13 @@ void main() {
             ''';
             final commandLog = await runWith(versionWithBuild, config);
 
-            final args = commonArgs;
+            const ll = '';
             expect(commandLog, [
-              '$cli $args releases $orgAndProject new $release',
-              '$cli sourcemaps inject build/web/file.js $orgAndProject',
-              '$cli $args sourcemaps upload --release $release --dist $configDist $buildDir/web --ext js --ext map --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../ $orgAndProject',
-              '$cli $args releases $orgAndProject set-commits $release --auto',
-              '$cli $args releases $orgAndProject finalize $release'
+              '$cli release create $release$ll $orgAndProject',
+              '$cli sourcemap inject $buildDir/web$ll',
+              '$cli sourcemap upload $buildDir/web --release $release --dist $configDist --no-wait --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../$ll $orgAndProject',
+              '$cli release set-commits $release$ll $orgAndProject --auto',
+              '$cli release finalize $release$ll $orgAndProject'
             ]);
           });
 
@@ -640,13 +722,13 @@ void main() {
             ''';
             final commandLog = await runWith(version, config);
 
-            final args = commonArgs;
+            const ll = '';
             expect(commandLog, [
-              '$cli $args releases $orgAndProject new $configRelease',
-              '$cli sourcemaps inject build/web/file.js $orgAndProject',
-              '$cli $args sourcemaps upload --release $configRelease --dist $configDist $buildDir/web --ext js --ext map --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../ $orgAndProject',
-              '$cli $args releases $orgAndProject set-commits $configRelease --auto',
-              '$cli $args releases $orgAndProject finalize $configRelease'
+              '$cli release create $configRelease$ll $orgAndProject',
+              '$cli sourcemap inject $buildDir/web$ll',
+              '$cli sourcemap upload $buildDir/web --release $configRelease --dist $configDist --no-wait --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../$ll $orgAndProject',
+              '$cli release set-commits $configRelease$ll $orgAndProject --auto',
+              '$cli release finalize $configRelease$ll $orgAndProject'
             ]);
           });
 
@@ -668,13 +750,13 @@ void main() {
             ''';
             final commandLog = await runWith(version, config);
 
-            final args = commonArgs;
+            const ll = '';
             expect(commandLog, [
-              '$cli $args releases $orgAndProject new $configRelease',
-              '$cli sourcemaps inject build/web/file.js $orgAndProject',
-              '$cli $args sourcemaps upload --release $configRelease --dist $configDist --url-prefix ~/app/ $buildDir/web --ext js --ext map --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../ $orgAndProject',
-              '$cli $args releases $orgAndProject set-commits $configRelease --auto',
-              '$cli $args releases $orgAndProject finalize $configRelease'
+              '$cli release create $configRelease$ll $orgAndProject',
+              '$cli sourcemap inject $buildDir/web$ll',
+              '$cli sourcemap upload $buildDir/web --release $configRelease --dist $configDist --no-wait --url-prefix ~/app/ --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../$ll $orgAndProject',
+              '$cli release set-commits $configRelease$ll $orgAndProject --auto',
+              '$cli release finalize $configRelease$ll $orgAndProject'
             ]);
           });
 
@@ -720,14 +802,14 @@ void main() {
               expect(
                   commandLog,
                   contains(
-                      '$cli $commonArgs debug-files upload $orgAndProject $buildDir/$dir'));
+                      '$cli debug-files upload $orgAndProject --no-wait $buildDir/$dir'));
             }
 
             for (final dir in alternativeOutputDirectories) {
               expect(
                   commandLog,
                   contains(
-                      '$cli $commonArgs debug-files upload $orgAndProject $dir'));
+                      '$cli debug-files upload $orgAndProject --no-wait $dir'));
             }
           });
         });
@@ -738,7 +820,10 @@ void main() {
 
 class MockProcessManager implements ProcessManager {
   final commandLog = <String>[];
+  String versionOutput = '4.0.0';
   final commandEnvironmentLog = <Map<String, String>?>[];
+  void Function(List<Object> command)? onStart;
+  String Function(List<Object> command)? stdoutFor;
 
   /// Started commands containing this exit with code 1.
   String? failCommandsContaining;
@@ -771,7 +856,8 @@ class MockProcessManager implements ProcessManager {
     commandLog.add(command.join(' '));
     commandEnvironmentLog.add(
         environment == null ? null : Map<String, String>.from(environment));
-    return ProcessResult(-1, 0, null, null);
+    return ProcessResult(
+        -1, 0, command.contains('--version') ? versionOutput : null, null);
   }
 
   @override
@@ -784,16 +870,19 @@ class MockProcessManager implements ProcessManager {
     commandLog.add(command.join(' '));
     commandEnvironmentLog.add(
         environment == null ? null : Map<String, String>.from(environment));
+    onStart?.call(command);
     final fail = failCommandsContaining != null &&
         command.join(' ').contains(failCommandsContaining!);
-    return Future.value(MockProcess(fail ? 1 : 0));
+    return Future.value(
+        MockProcess(stdoutFor?.call(command) ?? '', fail ? 1 : 0));
   }
 }
 
 class MockProcess implements Process {
+  final String stdoutText;
   final int _exitCode;
 
-  MockProcess([this._exitCode = 0]);
+  MockProcess(this.stdoutText, [this._exitCode = 0]);
 
   @override
   Future<int> get exitCode => Future.value(_exitCode);
@@ -813,7 +902,7 @@ class MockProcess implements Process {
   IOSink get stdin => throw UnimplementedError();
 
   @override
-  Stream<List<int>> get stdout => Stream.value([]);
+  Stream<List<int>> get stdout => Stream.value(utf8.encode(stdoutText));
 }
 
 class MockCLI implements CLISetup {

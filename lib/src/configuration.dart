@@ -117,19 +117,21 @@ class Configuration {
   /// build goes live rather than when it is built.
   late bool finalizeRelease;
 
-  /// The directory where the sentry-cli binary is downloaded to. Defaults to
+  /// The directory where the Sentry CLI binary is downloaded to. Defaults to
   /// `.dart_tool/pub/bin/sentry_dart_plugin`.
   late String binDir;
 
-  /// An alternative path to sentry-cli. If provided, the SDK will not be
-  /// downloaded. Please make sure to use the matching version.
+  /// An alternative path to the Sentry CLI (`sentry`, v4 or newer). If
+  /// provided, the CLI will not be downloaded. Please make sure to use the
+  /// matching version.
   late String? binPath;
 
-  /// Place to download sentry-cli. Defaults to
+  /// Place to download the Sentry CLI from. Defaults to
   /// `https://downloads.sentry-cdn.com/sentry-cli`.
   late String sentryCliCdnUrl;
 
-  /// Override the sentry-cli version that should be downloaded
+  /// Override the Sentry CLI version that should be downloaded. Only v4 and
+  /// newer are supported.
   late String? sentryCliVersion;
 
   /// Whether to use legacy web symbolication. Defaults to `false`.
@@ -349,15 +351,37 @@ class Configuration {
       successful = false;
     }
 
+    final sentryCliVersion = this.sentryCliVersion;
+    if (sentryCliVersion != null && !_isV4OrNewer(sentryCliVersion)) {
+      Log.current.error(
+          "sentry_cli_version '$sentryCliVersion' is not supported. Set it to 4.0.0 or newer, or remove it to use the bundled Sentry CLI.");
+      successful = false;
+    }
+
     try {
-      injector.get<ProcessManager>().runSync([cliPath!, 'help']);
+      final result =
+          injector.get<ProcessManager>().runSync([cliPath!, '--version']);
+      final version = '${result.stdout ?? ''}'.trim();
+      if (result.exitCode != 0 || !_isV4OrNewer(version)) {
+        Log.current.error(
+            "'$cliPath' is not Sentry CLI v4 or newer ('--version' printed '$version'). Point bin_path at a v4 'sentry' binary, or remove bin_path to use the bundled Sentry CLI. See https://cli.sentry.dev/getting-started/");
+        successful = false;
+      }
     } on Exception catch (exception) {
       Log.current.error(
-          'sentry-cli is not available, please follow https://docs.sentry.io/product/cli/installation/ \n$exception');
+          'Sentry CLI is not available, please follow https://cli.sentry.dev/getting-started/ \n$exception');
       successful = false;
     }
 
     return successful;
+  }
+
+  /// Sentry CLI v4 prints a bare version, such as `4.0.0`. v3 prints
+  /// `sentry-cli 3.8.2`, and self-hosted Sentry's `sentry` command prints
+  /// `sentry, version 25.8.0`, so neither matches.
+  static bool _isV4OrNewer(String version) {
+    final major = RegExp(r'^(\d+)\.\d+\.\d+').firstMatch(version)?.group(1);
+    return major != null && int.parse(major) >= 4;
   }
 
   Future<void> _findAndSetCliPath() async {
@@ -388,7 +412,7 @@ class Configuration {
   }
 
   String _getPreInstalledCli() {
-    return Platform.isWindows ? 'sentry-cli.exe' : 'sentry-cli';
+    return Platform.isWindows ? 'sentry.exe' : 'sentry';
   }
 
   Future<String> _downloadSentryCli(HostPlatform? platform) async {
@@ -411,20 +435,20 @@ class Configuration {
   }
 
   HostPlatform? _getHostPlatform() {
+    final isArm64 = SysInfo.kernelArchitecture == ProcessorArchitecture.arm64;
     if (Platform.isMacOS) {
-      return HostPlatform.darwinUniversal;
+      return isArm64 ? HostPlatform.darwinArm64 : HostPlatform.darwinX64;
     } else if (Platform.isWindows) {
-      return SysInfo.kernelBitness == 32
-          ? HostPlatform.windows32bit
-          : HostPlatform.windows64bit;
+      if (SysInfo.kernelBitness == 32) {
+        return null;
+      }
+      return isArm64 ? HostPlatform.windowsArm64 : HostPlatform.windowsX64;
     } else if (Platform.isLinux) {
       switch (SysInfo.kernelArchitecture) {
-        case ProcessorArchitecture.arm:
-          return HostPlatform.linuxArmv7;
         case ProcessorArchitecture.arm64:
-          return HostPlatform.linuxAarch64;
+          return HostPlatform.linuxArm64;
         case ProcessorArchitecture.x86_64:
-          return HostPlatform.linux64bit;
+          return HostPlatform.linuxX64;
       }
     }
     return null;

@@ -23,7 +23,7 @@ class CLISetup {
   ) async {
     final dir = injector.get<FileSystem>().directory(directory);
     await dir.create(recursive: true);
-    final file = dir.childFile('sentry-cli${platform.executableExtension}');
+    final file = dir.childFile('sentry${platform.executableExtension}');
 
     final source = _sources[platform]!;
 

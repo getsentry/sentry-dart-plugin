@@ -13,18 +13,13 @@ import '../utils/log.dart';
 ///
 /// For every [debugFilePaths] entry, this emits one CLI invocation equivalent to:
 ///
-///   `SENTRY_URL=<custom-url>` sentry-cli dart-symbol-map upload
-///   [--auth-token ...] [--log-level ...] --org ... --project ... [--wait]
-///   /path-to-map /path-to-debug-file
+/// ```
+/// sentry dart-symbol-map upload --debug-id <debug-id> [--log-level ...]
+///   --org ... --project ... /path-to-map
+/// ```
 ///
-/// We pass the custom Sentry URL via `SENTRY_URL` instead of `--url` for
-/// compatibility with older sentry-cli versions that reject `--url` for the
-/// `dart-symbol-map upload` subcommand.
-///
-/// Note: sentry-cli 3.2.0 fixed this upstream in getsentry/sentry-cli#3108.
-/// Once this plugin no longer needs to support older bundled CLI versions,
-/// this workaround can be replaced with the normal `--url` argument again.
-///
+/// The URL and auth token are passed through the environment, see
+/// [SentryCliArgs.cliEnvironment].
 class DartSymbolMapUploader {
   /// Uploads [symbolMapPath] for each entry in [debugFilePaths].
   ///
@@ -62,33 +57,33 @@ class DartSymbolMapUploader {
           debugFilePath: debugFilePath,
         );
         final debugId = lookup.id;
-        // A missing ID clears any marker from the previous pairing.
+        if (debugId == null) {
+          // The CLI needs the debug ID to pair the map with the debug file.
+          Log.current.warn('Could not resolve debug ID for $debugFilePath: '
+              '${lookup.reason}. Skipping its obfuscation map upload.');
+          continue;
+        }
         if (canUpdateMarker) {
           canUpdateMarker =
               await _updateDebugIdMarkerInMapFile(symbolMapPath, debugId);
         }
-        if (debugId != null) {
-          Log.current
-              .debug('Resolved debug id "$debugId" for "$debugFilePath".');
-        } else {
-          Log.current.warn('Could not resolve debug ID for $debugFilePath: '
-              '${lookup.reason}. Uploading the obfuscation map without it.');
-        }
+        Log.current.debug('Resolved debug id "$debugId" for "$debugFilePath".');
 
         Log.current.debug(
             "Uploading Dart symbol map '$symbolMapPath' paired with '$debugFilePath'");
 
         final args = [
-          ...config.baseArgs(includeUrl: false),
           'dart-symbol-map',
           'upload',
+          '--debug-id',
+          debugId,
+          ...config.logLevelArgs(),
           ...config.orgProjectArgs(),
           symbolMapPath,
-          debugFilePath,
         ];
 
         final outcome = await runCli(processManager, [cliPath, ...args],
-            environment: _environmentForDartSymbolMapUpload(config),
+            environment: config.cliEnvironment(),
             operation:
                 'Upload Dart obfuscation map ${_basename(symbolMapPath)} for ${_basename(debugFilePath)}');
         counts.update(outcome, (count) => count + 1, ifAbsent: () => 1);
@@ -112,18 +107,8 @@ class DartSymbolMapUploader {
       .split(RegExp(r'[/\\]'))
       .lastWhere((part) => part.isNotEmpty, orElse: () => path);
 
-  static Map<String, String>? _environmentForDartSymbolMapUpload(
-    Configuration config,
-  ) {
-    final url = config.url;
-    if (url == null || url.isEmpty) {
-      return null;
-    }
-    return <String, String>{'SENTRY_URL': url};
-  }
-
   /// Returns the debug id for the given [debugFilePath] by invoking:
-  ///   sentry-cli debug-files check --json /debug_file_path
+  ///   sentry debug-files check --json /debug_file_path
   /// Returns the debug ID, or why it could not be read.
   static Future<_DebugIdLookup> _fetchDebugId({
     required ProcessManager processManager,
@@ -154,11 +139,11 @@ class DartSymbolMapUploader {
         return unresolved('unexpected JSON from sentry-cli');
       }
 
-      final variants = decoded['variants'];
-      if (variants is List && variants.isNotEmpty) {
-        final first = variants.first;
+      final objects = decoded['objects'];
+      if (objects is List && objects.isNotEmpty) {
+        final first = objects.first;
         if (first is Map) {
-          final id = first['debug_id'];
+          final id = first['debugId'];
           if (id is String && id.isNotEmpty) return _DebugIdLookup(id: id);
         }
       }

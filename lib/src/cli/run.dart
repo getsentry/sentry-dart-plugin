@@ -107,8 +107,8 @@ Future<CliOutcome> runCli(
   final stdoutDetails = _CliDiagnostics();
   final childErrors = <String>[];
 
-  // The report lines below match sentry-cli 3.8.2 (lib/src/cli/_sources.dart).
-  // If a newer CLI rewords them, the summary falls back to "completed".
+  // The report lines below match sentry-cli 3.8.2. Sentry CLI v4 words its
+  // output differently, so its summaries fall back to "completed".
   Future<void> drain(Stream<List<int>> stream,
       {required bool diagnostic}) async {
     await for (final line in stream
@@ -157,11 +157,8 @@ Future<CliOutcome> runCli(
   }
 
   if (log.verbose) {
-    final safeCommand = [
-      for (var i = 0; i < command.length; i++)
-        i > 0 && command[i - 1] == '--auth-token' ? '[REDACTED]' : command[i],
-    ];
-    log.debug('Running ${safeCommand.map(jsonEncode).join(' ')}');
+    // The auth token is passed through the environment, not the command.
+    log.debug('Running ${command.map(jsonEncode).join(' ')}');
   }
   final timer = log.interactive && !log.verbose
       ? Timer(const Duration(seconds: 1), () => log.result('$operation…'))

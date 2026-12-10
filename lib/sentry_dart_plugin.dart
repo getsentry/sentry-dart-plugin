@@ -14,6 +14,7 @@ import 'src/symbol_maps/dart_symbol_map.dart';
 import 'src/utils/injector.dart';
 import 'src/utils/log.dart';
 import 'src/utils/extensions.dart';
+import 'src/utils/sentry_cli_args.dart';
 import 'src/utils/source_map_warnings.dart';
 
 /// Class responsible to load the configurations and upload the
@@ -104,14 +105,10 @@ class SentryDartPlugin {
     final inputsByOutcome = <CliOutcome, List<String>>{};
     final emptyInputs = <String>[];
 
-    List<String> params = [];
+    List<String> params = ['debug-files', 'upload'];
 
-    _setUrlAndTokenAndLog(params);
-
-    params.add('debug-files');
-    params.add('upload');
-
-    _addOrgAndProject(params);
+    params.addAll(_configuration.logLevelArgs());
+    params.addAll(_configuration.orgProjectArgs());
 
     if (_configuration.uploadSources) {
       params.add('--include-sources');
@@ -279,11 +276,15 @@ class SentryDartPlugin {
 
   /// Returns whether the upload succeeded.
   Future<bool> _uploadProguardMapping(String mapping, String uuid) async {
-    final params = <String>[];
-    _setUrlAndTokenAndLog(params);
-    params.add('upload-proguard');
-    _addOrgAndProject(params);
-    params.addAll(['--uuid', uuid, mapping]);
+    final params = <String>[
+      'proguard',
+      'upload',
+      ..._configuration.logLevelArgs(),
+      ..._configuration.orgProjectArgs(),
+      '--uuid',
+      uuid,
+      mapping,
+    ];
     try {
       final outcome =
           await _executeAndLog('ProGuard mapping upload for $mapping', params);
@@ -324,21 +325,13 @@ class SentryDartPlugin {
     return result;
   }
 
-  List<String> _baseCliParams({bool addReleases = false}) {
-    final params = <String>[];
-    if (addReleases) {
-      params.add('releases');
-    }
-    _addOrgAndProject(params);
-    return params;
-  }
-
-  List<String> _releasesCliParams() {
-    final params = <String>[];
-    _setUrlAndTokenAndLog(params);
-    params.addAll(_baseCliParams(addReleases: true));
-    return params;
-  }
+  List<String> _releaseCliParams(String subcommand, String release) => [
+        'release',
+        subcommand,
+        release,
+        ..._configuration.logLevelArgs(),
+        ..._configuration.orgProjectArgs(),
+      ];
 
   /// Upload Dart symbol map(s) if configured.
   /// This is needed to symbolicate Flutter issue titles for obfuscated builds.
@@ -355,20 +348,16 @@ class SentryDartPlugin {
 
   Future<void> _executeNewRelease(String release) async {
     await _executeAndLog(
-        'Create release $release', [..._releasesCliParams(), 'new', release]);
+        'Create release $release', _releaseCliParams('create', release));
   }
 
   Future<void> _executeFinalizeRelease(String release) async {
-    await _executeAndLog('Finalize release $release',
-        [..._releasesCliParams(), 'finalize', release]);
+    await _executeAndLog(
+        'Finalize release $release', _releaseCliParams('finalize', release));
   }
 
   Future<void> _executeSetCommits(String release) async {
-    final params = [
-      ..._releasesCliParams(),
-      'set-commits',
-      release,
-    ];
+    final params = _releaseCliParams('set-commits', release);
 
     if (['auto', 'true', ''].contains(_configuration.commits.toLowerCase())) {
       params.add('--auto');
@@ -378,7 +367,8 @@ class SentryDartPlugin {
     }
 
     if (_configuration.ignoreMissing) {
-      params.add('--ignore-missing');
+      Log.current.warn(
+          'ignore_missing has no effect: Sentry CLI v4 dropped --ignore-missing.');
     }
 
     var noCommits = false;
@@ -452,27 +442,18 @@ class SentryDartPlugin {
       );
 
   Future<bool> _injectDebugIds(SourceMapWarnings warnings) async {
-    List<String> params = [];
-    if (_configuration.logLevel != null) {
-      params.addAll(['--log-level', _configuration.logLevel!]);
-    }
-    params.add('sourcemaps');
-
-    // There is currently a sentry-cli bug that mutates the Flutter Web source map
-    // in such a way that it becomes corrupt / invalid -> that's why we need to
-    // inject each file separately instead of using a directory
-    // TODO(buenaflor): in the future we should use the directory when sentry-cli is fixed
     final jsFilePaths = await _findAllJsFilePaths();
     if (jsFilePaths.isEmpty) {
       return false;
     }
 
-    params.add('inject');
-    for (final path in jsFilePaths) {
-      params.add(path);
-    }
-
-    params.addAll(_baseCliParams());
+    final params = [
+      'sourcemap',
+      'inject',
+      _configuration.webBuildFilesFolder,
+      ..._ignoreWebSourcePathsArgs(),
+      ..._configuration.logLevelArgs(),
+    ];
 
     await _executeAndLog(
         'Inject debug IDs in ${_configuration.webBuildFilesFolder}', params,
@@ -480,15 +461,19 @@ class SentryDartPlugin {
     return true;
   }
 
+  List<String> _ignoreWebSourcePathsArgs() => [
+        for (final pattern in _configuration.ignoreWebSourcePaths) ...[
+          '--ignore',
+          pattern,
+        ],
+      ];
+
   Future<void> _uploadSourceMaps(
       {required String release,
       required String? dist,
       required SourceMapWarnings warnings}) async {
     List<String> params = [];
 
-    _setUrlAndTokenAndLog(params);
-    params.add('sourcemaps');
-    params.add('upload');
     params.add('--release');
     params.add(release);
     if (dist != null) {
@@ -497,11 +482,6 @@ class SentryDartPlugin {
     }
     _addWait(params);
     _addUrlPrefix(params);
-    params.add(_configuration.webBuildFilesFolder);
-    params.add('--ext');
-    params.add('js');
-    params.add('--ext');
-    params.add('map');
 
     final sourceMapFiles = await _findAllSourceMapFiles();
     final prefixesToStrip = await _extractPrefixesToStrip(sourceMapFiles);
@@ -515,24 +495,117 @@ class SentryDartPlugin {
       params.add(prefix);
     }
 
-    if (_configuration.uploadSources) {
-      // In the sourcemap dart source files are prefixed with /lib - we'd have to
-      // add the --url-prefix ~/lib however this would be applied to all files - even the source map -
-      // and not only the dart source files meaning symbolication would not work correctly
-      // TODO(buenaflor): revisit this approach when we can add --url-prefixes to specific files
-      params.add('./');
-      params.add('--ext');
-      params.add('dart');
+    params.addAll(_ignoreWebSourcePathsArgs());
+    params.addAll(_configuration.logLevelArgs());
+    params.addAll(_configuration.orgProjectArgs());
+
+    await _uploadWebFiles(params, warnings);
+  }
+
+  /// Runs `sentry sourcemap upload` on the web build folder with [params].
+  ///
+  /// Sentry CLI v4 uploads only JS files and their source maps. To upload the
+  /// Dart sources too, the maps are copied to a temporary folder with the
+  /// sources embedded as `sourcesContent`, and that folder is uploaded. The
+  /// maps in the build folder stay unchanged.
+  Future<void> _uploadWebFiles(
+      List<String> params, SourceMapWarnings warnings) async {
+    if (!_configuration.uploadSources) {
+      await _runWebUpload([
+        'sourcemap',
+        'upload',
+        _configuration.webBuildFilesFolder,
+        ...params,
+      ], warnings);
+      return;
     }
 
-    for (final ignorePattern in _configuration.ignoreWebSourcePaths) {
-      params.add('--ignore');
-      params.add(ignorePattern);
+    final stagingDir = await _stageWebFilesWithDartSources();
+    try {
+      await _runWebUpload(
+          ['sourcemap', 'upload', stagingDir.path, ...params], warnings);
+    } finally {
+      await stagingDir.delete(recursive: true);
+    }
+  }
+
+  static final _parentDirPattern = RegExp(r'^(?:\.\./)+');
+
+  /// Copies the JS files and source maps of the web build folder to a
+  /// temporary folder, and embeds each Dart source under the project root
+  /// that a map references into that map's `sourcesContent`.
+  Future<Directory> _stageWebFilesWithDartSources() async {
+    final fs = injector.get<FileSystem>();
+    final webDir = fs.directory(_configuration.webBuildFilesFolder).absolute;
+    final projectRoot = fs.currentDirectory.absolute.path;
+    final stagingDir =
+        await fs.systemTempDirectory.createTemp('sentry_dart_plugin_web');
+
+    Future<File> stagedCopyOf(File file) async {
+      final relative = fs.path.relative(file.absolute.path, from: webDir.path);
+      final target = stagingDir.childFile(relative);
+      await target.parent.create(recursive: true);
+      return target;
     }
 
-    params.addAll(_baseCliParams());
+    final jsFiles = await _collectWebFiles<File>(
+      extension: '.js',
+      builder: (file) => file,
+    );
+    for (final file in jsFiles) {
+      await file.copy((await stagedCopyOf(file)).path);
+    }
 
-    await _runWebUpload(params, warnings);
+    var embedded = 0;
+    for (final mapFile in await _findAllSourceMapFiles()) {
+      final content = await mapFile.readAsString();
+      final staged = await stagedCopyOf(mapFile);
+      Object? sourceMap;
+      try {
+        sourceMap = jsonDecode(content);
+      } on FormatException {
+        // Upload it as it is; the CLI reports invalid maps.
+      }
+      final sources =
+          sourceMap is Map<String, dynamic> ? sourceMap['sources'] : null;
+      if (sourceMap is! Map<String, dynamic> || sources is! List) {
+        await staged.writeAsString(content);
+        continue;
+      }
+
+      final existing = sourceMap['sourcesContent'];
+      final sourcesContent = List<Object?>.generate(
+        sources.length,
+        (i) => existing is List && i < existing.length ? existing[i] : null,
+      );
+      for (var i = 0; i < sources.length; i++) {
+        final source = sources[i];
+        if (sourcesContent[i] != null ||
+            source is! String ||
+            !source.endsWith('.dart') ||
+            (Uri.tryParse(source)?.hasScheme ?? true)) {
+          continue;
+        }
+        // dart2js writes the paths relative to its output folder in
+        // .dart_tool, so they resolve against the project root once the
+        // leading `../` segments are stripped, as the uploaded maps are.
+        final path = fs.path.normalize(fs.path.join(
+          projectRoot,
+          source.replaceFirst(_parentDirPattern, ''),
+        ));
+        final dartFile = fs.file(path);
+        if (fs.path.isWithin(projectRoot, path) && await dartFile.exists()) {
+          sourcesContent[i] = await dartFile.readAsString();
+          embedded++;
+        }
+      }
+      sourceMap['sourcesContent'] = sourcesContent;
+      await staged.writeAsString(jsonEncode(sourceMap));
+    }
+    Log.current
+        .debug('Embedded $embedded Dart source file(s) into the source maps.');
+
+    return stagingDir;
   }
 
   String get _webUrlPrefix {
@@ -550,7 +623,6 @@ class SentryDartPlugin {
       List<File> sourceMapFiles) async {
     final Set<String> flutterPrefixes = {};
     final Set<String> parentDirPrefixes = {};
-    final parentDirPattern = RegExp(r'^(?:\.\./)+');
     const flutterFragment = '/flutter/packages/flutter/lib/src/';
 
     for (final sourceMapFile in sourceMapFiles) {
@@ -579,7 +651,7 @@ class SentryDartPlugin {
       }
 
       for (final entry in sources.whereType<String>()) {
-        final match = parentDirPattern.firstMatch(entry);
+        final match = _parentDirPattern.firstMatch(entry);
         if (match != null) {
           final prefix = match.group(0)!;
           // Each ../ segment is 3 characters long.
@@ -600,100 +672,35 @@ class SentryDartPlugin {
 
   Future<void> _executeCliForLegacySourceMaps(
       {required String release, required String? dist}) async {
-    // `releases files <release> upload-sourcemaps` was removed in sentry-cli 3.
-    // `sourcemaps upload --release <release>` uploads the same release-bound
-    // artifacts; we simply don't inject debug ids in legacy mode.
-    void addExtensionToParams(List<String> exts, List<String> params,
-        String release, String folder, String? urlPrefix) {
-      params.add('sourcemaps');
-      params.add('upload');
-      params.add('--release');
-      params.add(release);
-      params.add(folder);
+    // Legacy symbolication matches files by release and URL instead of debug
+    // ids, so `--no-rewrite` keeps the CLI from injecting debug ids.
+    final params = <String>['--release', release, '--no-rewrite'];
 
-      for (final ext in exts) {
-        params.add('--ext');
-        params.add(ext);
-      }
-
-      final configDist = _configuration.dist ?? "";
-      if (configDist.isNotEmpty) {
-        // Don't mutate dist users provide through env or plugin config.
-        params.add('--dist');
-        params.add(configDist);
-      } else if (release.contains('+')) {
-        params.add('--dist');
-        final values = release.split('+');
-        params.add(values.last);
-      }
-
-      if (urlPrefix != null) {
-        params.add("--url-prefix");
-        params.add(urlPrefix);
-      }
-
-      _addOrgAndProject(params);
+    final configDist = _configuration.dist ?? "";
+    if (configDist.isNotEmpty) {
+      // Don't mutate dist users provide through env or plugin config.
+      params.add('--dist');
+      params.add(configDist);
+    } else if (release.contains('+')) {
+      params.add('--dist');
+      final values = release.split('+');
+      params.add(values.last);
     }
 
-    final params = <String>[];
-    _setUrlAndTokenAndLog(params);
+    _addWait(params);
+    _addUrlPrefix(params);
+    params.addAll(_configuration.logLevelArgs());
+    params.addAll(_configuration.orgProjectArgs());
 
-    // upload source maps (js and map)
-    List<String> releaseJsFilesParams = [];
-    releaseJsFilesParams.addAll(params);
-
-    addExtensionToParams(
-      ['map', 'js'],
-      releaseJsFilesParams,
-      release,
-      _configuration.webBuildFilesFolder,
-      null,
-    );
-
-    _addWait(releaseJsFilesParams);
-    _addUrlPrefix(releaseJsFilesParams);
-
-    final fs = injector.get<FileSystem>();
-    final warnings = SourceMapWarnings(
-        fs, [_configuration.webBuildFilesFolder], _webUrlPrefix);
-    await _runWebUpload(releaseJsFilesParams, warnings);
-
-    if (_configuration.uploadSources) {
-      // upload source files (dart)
-      List<String> releaseDartFilesParams = [];
-      releaseDartFilesParams.addAll(params);
-
-      addExtensionToParams(
-        ['dart'],
-        releaseDartFilesParams,
-        release,
-        'lib',
-        '~/lib/',
-      );
-
-      _addWait(releaseDartFilesParams);
-
-      final sourceOutcome = await _executeAndLog(
-          'Upload Dart sources from lib', releaseDartFilesParams,
-          formatWarning: SourceMapWarnings(fs, ['lib'], '~/lib/').duringUpload);
-      if (sourceOutcome == CliOutcome.noFiles) {
-        Log.current
-            .warn('Dart sources skipped: sentry-cli found no files in lib.');
-      } else {
-        Log.current.result('Dart sources (lib): ${sourceOutcome.description}.');
-      }
-    }
+    final warnings = SourceMapWarnings(injector.get<FileSystem>(),
+        [_configuration.webBuildFilesFolder], _webUrlPrefix);
+    await _uploadWebFiles(params, warnings);
   }
 
   Future<void> _executeCliForSourceMaps(
       {required String release, required String? dist}) async {
-    final warnings = SourceMapWarnings(
-        injector.get<FileSystem>(),
-        [
-          _configuration.webBuildFilesFolder,
-          if (_configuration.uploadSources) '.',
-        ],
-        _webUrlPrefix);
+    final warnings = SourceMapWarnings(injector.get<FileSystem>(),
+        [_configuration.webBuildFilesFolder], _webUrlPrefix);
     final debugIdInjectionSucceeded = await _injectDebugIds(warnings);
     if (debugIdInjectionSucceeded) {
       await _uploadSourceMaps(release: release, dist: dist, warnings: warnings);
@@ -755,47 +762,19 @@ class SentryDartPlugin {
     }
   }
 
-  void _setUrlAndTokenAndLog(List<String> params) {
-    if (_configuration.url != null) {
-      params.add('--url');
-      params.add(_configuration.url!);
-    }
-
-    if (_configuration.authToken != null) {
-      params.add('--auth-token');
-      params.add(_configuration.authToken!);
-    }
-
-    if (_configuration.logLevel != null) {
-      params.add('--log-level');
-      params.add(_configuration.logLevel!);
-    }
-  }
-
   Future<CliOutcome> _executeAndLog(String operation, List<String> params,
           {Future<String?> Function(String)? formatWarning,
           void Function(String)? onStdoutLine}) =>
       runCli(
           injector.get<ProcessManager>(), [_configuration.cliPath!, ...params],
           operation: operation,
+          environment: _configuration.cliEnvironment(),
           onStdoutLine: onStdoutLine,
           formatWarning: formatWarning);
 
+  /// Sentry CLI v4 waits for processing by default in CI, so not waiting
+  /// needs `--no-wait`.
   void _addWait(List<String> params) {
-    if (_configuration.waitForProcessing) {
-      params.add('--wait');
-    }
-  }
-
-  void _addOrgAndProject(List<String> params) {
-    if (_configuration.org != null) {
-      params.add('--org');
-      params.add(_configuration.org!);
-    }
-
-    if (_configuration.project != null) {
-      params.add('--project');
-      params.add(_configuration.project!);
-    }
+    params.add(_configuration.waitForProcessing ? '--wait' : '--no-wait');
   }
 }

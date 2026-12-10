@@ -279,23 +279,18 @@ sentry:
 
   test('only suppresses missing-reference warnings for confirmed empty inputs',
       () async {
-    fs.file('lib/empty.dart').createSync(recursive: true);
-    fs.file('lib/blank.dart').writeAsStringSync(' \n');
-    fs.file('lib/code.dart').writeAsStringSync('void main() {}');
-    fs.file('build/web/lib/code.dart').createSync(recursive: true);
+    fs.file('build/web/empty.js').createSync(recursive: true);
+    fs.file('build/web/blank.js').writeAsStringSync(' \n');
+    fs.file('build/web/code.js').writeAsStringSync('console.log(42);');
     final messages = ['empty', 'blank', 'code', 'unknown'].map((name) =>
-        '  - warning: could not determine a source map reference (Could not auto-detect referenced sourcemap for ~/site/lib/$name.dart)');
+        '  - warning: could not determine a source map reference (Could not auto-detect referenced sourcemap for ~/site/$name.js)');
     processes.handleStart = (args) async => args.contains('upload')
         ? child.MockProcess(0, stdoutText: messages.join('\n'))
         : child.MockProcess(0);
-    expect(
-        await run(
-            level: 'debug',
-            options: ['upload_sources=true', 'url_prefix=~/site']),
-        0);
+    expect(await run(level: 'debug', options: ['url_prefix=~/site']), 0);
     expect(errors.lines, hasLength(2));
-    expect(errors.lines.first, contains('code.dart'));
-    expect(errors.lines.last, contains('unknown.dart'));
+    expect(errors.lines.first, contains('code.js'));
+    expect(errors.lines.last, contains('unknown.js'));
     expect(output.lines.last, contains('with 2 warnings'));
   });
 
@@ -398,7 +393,8 @@ sentry:
         1);
     expect(
         output.lines, contains('  web_build_path = "web" (--sentry-define)'));
-    expect(processes.commandLog.join(' '), contains(url));
+    expect(processes.environmentLog.map((env) => env?['SENTRY_URL']),
+        contains(url));
     final text = [...output.lines, ...errors.lines].join('\n');
     expect(text, isNot(contains('fake-password')));
     expect(text, isNot(contains('fake-signature')));
@@ -431,7 +427,7 @@ sentry:
       }
       if (args.contains('--json')) {
         return child.MockProcess(0,
-            stdoutText: '{"variants":[{"debug_id":"123"}]}');
+            stdoutText: '{"objects":[{"debugId":"123"}]}');
       }
       return child.MockProcess(0);
     };
@@ -531,7 +527,7 @@ sentry:
       }
       if (args.contains('--json')) {
         return child.MockProcess(0,
-            stdoutText: '{"variants":[{"debug_id":"123"}]}');
+            stdoutText: '{"objects":[{"debugId":"123"}]}');
       }
       return child.MockProcess(0);
     };
@@ -586,7 +582,7 @@ sentry:
   for (final entry in {
     'a failed check':
         child.MockProcess(3, stderrText: 'error: unsupported file'),
-    'missing variants': child.MockProcess(0, stdoutText: '{"variants":[]}'),
+    'missing objects': child.MockProcess(0, stdoutText: '{"objects":[]}'),
   }.entries) {
     test('explains an unresolved debug ID after ${entry.key} in one warning',
         () async {
@@ -612,7 +608,7 @@ sentry:
               contains(entry.key == 'a failed check'
                   ? 'unsupported file'
                   : 'no debug ID in sentry-cli output'),
-              endsWith('Uploading the obfuscation map without it.')));
+              endsWith('Skipping its obfuscation map upload.')));
     });
   }
 
