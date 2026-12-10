@@ -1,13 +1,17 @@
 # Changelog
 
-## Unreleased
+## 3.7.0
 
 ### Features
 
-- Upload the Android ProGuard/R8 mapping, so Java/Kotlin stack traces are deobfuscated without the Sentry Android Gradle Plugin ([#426](https://github.com/getsentry/sentry-dart-plugin/pull/426))
-  - Each `mapping.txt` is uploaded under a UUID derived from the R8 map ID in its header (`# pg_map_id`). R8 writes the same ID into the app, where the SDK reads it at runtime, so no build step is needed.
-  - Mappings without an R8 map ID (ProGuard, DexGuard) are skipped; use the Sentry Android Gradle Plugin for those.
-  - New options: `upload_proguard` (default `true`), `proguard_mapping_path`, and `proguard_uuid` (or `SENTRY_PROGUARD_UUID`) to upload under a fixed UUID instead.
+- Upload Android ProGuard/R8 mappings, so Java and Kotlin frames are deobfuscated without the Sentry Android Gradle Plugin by @lucas-zimerman in [#426](https://github.com/getsentry/sentry-dart-plugin/pull/426)
+  - On by default, with no extra build step: run `dart run sentry_dart_plugin` after your release build as usual. Each flavor's mapping is matched to its build automatically. If a mapping upload fails, the plugin reports the failure and continues the release.
+  - Automatic matching needs `sentry_flutter` 10.8.0 or newer and an R8 build, which Android Gradle Plugin uses by default. Mappings without an R8 map ID, such as from DexGuard or the standalone ProGuard tool, are skipped.
+  - To upload under a fixed UUID instead, set `proguard_uuid` (or `SENTRY_PROGUARD_UUID`) to the value of `SentryFlutterOptions.proguardUuid`, plus `proguard_mapping_path` if your build has several mappings. This works with any minifier and with older `sentry_flutter` versions.
+  - Set `upload_proguard: false` to turn the upload off, for example if you already use the Sentry Android Gradle Plugin.
+- Improve terminal output for uploads and failures by @buenaflor in [#428](https://github.com/getsentry/sentry-dart-plugin/pull/428)
+  - The default output shows the release, each upload's result, and the final release status. Warnings and failures go to stderr.
+  - `log_level` now also controls the plugin's own output. `info` adds configuration overrides, and `debug` adds resolved settings and sanitized sentry-cli commands.
 
 ## 3.6.0
 
