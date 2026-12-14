@@ -105,6 +105,8 @@ class Configuration {
   /// to the previous release. See docs for other options:
   /// https://docs.sentry.io/product/cli/releases/#sentry-cli-commit-integration
   /// Set to `false` to disable this feature completely.
+  /// With `auto`, a failed association is a warning. With an explicit commit it
+  /// fails the run.
   late String commits;
 
   /// Dealing With Missing Commits

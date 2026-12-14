@@ -370,7 +370,9 @@ class SentryDartPlugin {
       release,
     ];
 
-    if (['auto', 'true', ''].contains(_configuration.commits.toLowerCase())) {
+    final isAuto =
+        ['auto', 'true', ''].contains(_configuration.commits.toLowerCase());
+    if (isAuto) {
       params.add('--auto');
     } else {
       params.add('--commit');
@@ -382,12 +384,33 @@ class SentryDartPlugin {
     }
 
     var noCommits = false;
-    await _executeAndLog('Associate commits with $release', params,
-        onStdoutLine: (line) {
-      if (line.startsWith('No commits found. Leaving release alone.')) {
-        noCommits = true;
-      }
-    });
+    try {
+      await _executeAndLog('Associate commits with $release', params,
+          onStdoutLine: (line) {
+        if (line.startsWith('No commits found. Leaving release alone.')) {
+          noCommits = true;
+        }
+      });
+    } on CliFailure catch (e) {
+      // Automatic discovery depends on the local checkout, so its failure must
+      // not fail a run whose uploads succeeded. An explicit commit that can't
+      // be associated is a configuration error.
+      if (!isAuto) rethrow;
+      // TODO: Remove this check and its hint with the move to Sentry CLI v4
+      // (#438), which has neither this error nor --ignore-missing. Keep the
+      // surrounding catch: v4's --auto can still fail for other reasons.
+      final missingPrevious =
+          e.cause?.contains('Could not find the SHA of the previous release') ??
+              false;
+      final hint = missingPrevious
+          ? 'Use a full clone (for example fetch-depth: 0 in GitHub Actions), '
+              'or set ignore_missing: true to associate the most recent commits '
+              'instead. Set commits: false to turn commit association off.'
+          : 'Set commits: false to turn commit association off.';
+      Log.current.warn('${e.message}\n'
+          'Continuing release without commit association. $hint');
+      return;
+    }
     Log.current.result(noCommits
         ? 'No new commits to associate.'
         : 'Commit association completed.');

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- With `commits: auto`, warn and finalize the release instead of failing the command when commits can't be associated ([#437](https://github.com/getsentry/sentry-dart-plugin/issues/437))
+  - Setting `commits` to a specific commit still fails the command if it can't be associated.
+
 ## 3.7.0
 
 ### Features

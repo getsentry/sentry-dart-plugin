@@ -35,4 +35,6 @@ Check the artifact line to see what reached Sentry. The release can still finali
 
 Set `SENTRY_LOG_LEVEL` in CI or pass `--sentry-define=log_level=debug` to the plugin. The environment takes precedence over command-line and file configuration. With no explicit level, sentry-cli keeps its own default.
 
+With the default `commits: auto`, a failure to associate commits is a warning and the release still finalizes. This usually happens when the previous release's commit isn't in the local git history, as in shallow CI clones. Use a full clone, set `ignore_missing: true` to associate the most recent commits instead, or set `commits: false` to turn commit association off. If you set `commits` to a specific commit, such as `my-repo@abc123`, a failure is fatal.
+
 A failed optional Dart obfuscation-map upload is reported on stderr and counted in the final release status. A fatal sentry-cli failure returns the child's exit code. When an operation fails, stderr includes the cause reported by sentry-cli when available. At lower verbosity, the plugin prints one reminder to rerun with `SENTRY_LOG_LEVEL=debug`.

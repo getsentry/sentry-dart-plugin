@@ -94,6 +94,52 @@ sentry:
     expect(output.lines.last, 'Release finalized: demo@1.0.0');
   });
 
+  for (final commits in ['auto', 'true', '']) {
+    test('finalizes when commit association fails (commits: "$commits")',
+        () async {
+      processes.handleStart = (args) async => args.contains('set-commits')
+          ? child.MockProcess(1,
+              stderrText: 'error: Could not find the SHA of the previous '
+                  'release in the git history.')
+          : child.MockProcess(0);
+      expect(await run(options: ['commits=$commits']), 0);
+      expect(processes.commandLog.join('\n'), contains('set-commits'));
+      expect(processes.commandLog.last, contains('finalize'));
+      final warning = errors.lines
+          .singleWhere((line) => line.contains('Associate commits with'));
+      expect(warning, startsWith('Warning: '));
+      expect(warning, contains('Could not find the SHA'));
+      expect(warning, contains('fetch-depth: 0'));
+      expect(warning, contains('ignore_missing: true'));
+      expect(output.lines, isNot(contains('Commit association completed.')));
+      expect(output.lines.last, 'Release finalized with 1 warning: demo@1.0.0');
+    });
+  }
+
+  test('suggests ignore_missing only when the previous commit is missing',
+      () async {
+    processes.handleStart = (args) async => args.contains('set-commits')
+        ? child.MockProcess(1, stderrText: 'error: could not find repository')
+        : child.MockProcess(0);
+    expect(await run(options: ['commits=auto']), 0);
+    final warning = errors.lines
+        .singleWhere((line) => line.contains('Associate commits with'));
+    expect(warning, contains('could not find repository'));
+    expect(warning, contains('commits: false'));
+    expect(warning, isNot(contains('ignore_missing')));
+  });
+
+  test('fails without finalizing when an explicit commit is rejected',
+      () async {
+    processes.handleStart = (args) async => args.contains('set-commits')
+        ? child.MockProcess(1, stderrText: "error: Unknown repo 'repo'")
+        : child.MockProcess(0);
+    expect(await run(options: ['commits=repo@abc123']), 1);
+    expect(errors.lines.first, startsWith('Error: Associate commits with'));
+    expect(errors.lines.first, contains("Unknown repo 'repo'"));
+    expect(processes.commandLog.join(), isNot(contains('finalize')));
+  });
+
   for (final legacy in [false, true]) {
     test('describes a scripts-only bundle once (legacy: $legacy)', () async {
       fs.file('build/web/app.js').writeAsStringSync('console.log(42);');
