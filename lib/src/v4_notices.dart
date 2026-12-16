@@ -15,11 +15,24 @@ const v4IgnoreMissing = '`ignore_missing` is removed in v4 '
 
 const v4LogLevelOff = "`log_level: off` isn't accepted in v4. Use `error`.";
 
-const v4ReleaseDefaults =
-    'In v4, creating a release, finalizing it and associating commits become '
-    "opt-in, and an explicit `release` (or `SENTRY_RELEASE`) is required when "
-    "they're on. To keep today's behavior, set `finalize_release: true` and "
-    '`commits: auto` now, and add `create_release: true` when you upgrade.';
+/// Names only the release keys that are unset, so following it keeps the
+/// values users already chose.
+String v4ReleaseNotice({
+  required bool finalizeReleaseUnset,
+  required bool commitsUnset,
+}) {
+  final missing = [
+    if (finalizeReleaseUnset) '`finalize_release: true`',
+    if (commitsUnset) '`commits: auto`',
+  ].join(' and ');
+  final keep = finalizeReleaseUnset && commitsUnset
+      ? ''
+      : ' keep the values you already set,';
+  return 'In v4, creating a release, finalizing it and associating commits '
+      "become opt-in, and an explicit `release` (or `SENTRY_RELEASE`) is "
+      "required when they're on. To keep today's behavior, set $missing now,"
+      '$keep and add `create_release: true` when you upgrade.';
+}
 
 /// Warns about keys that v4 removes without a replacement, whatever their
 /// value.

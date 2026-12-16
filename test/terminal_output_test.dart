@@ -519,7 +519,7 @@ sentry:
     expect(errors.lines, [
       'Warning: `upload_native_symbols` is removed in v4. '
           'Rename it to `upload_debug_symbols` (same value).',
-      'Warning: $v4ReleaseDefaults',
+      'Warning: ${v4ReleaseNotice(finalizeReleaseUnset: true, commitsUnset: true)}',
       'Error: Invalid log_level. Use error, warn, info, debug, or trace.',
     ]);
   });
@@ -731,19 +731,34 @@ sentry:
       expect(await run(level: 'error'), 0);
       expect(errors.lines, [
         warning(v4RenamedKey('upload_native_symbols', 'upload_debug_symbols')),
-        warning(v4ReleaseDefaults),
+        warning(
+            v4ReleaseNotice(finalizeReleaseUnset: true, commitsUnset: true)),
       ]);
     });
 
-    for (final release in {
-      'neither key': '',
-      'only finalize_release': '  finalize_release: true\n',
-      'only commits': '  commits: false\n',
-    }.entries) {
-      test('shows the release notice once with ${release.key} set', () async {
-        fs.file('pubspec.yaml').writeAsStringSync('$base${release.value}');
+    const releaseIntro =
+        'Warning: In v4, creating a release, finalizing it and associating '
+        "commits become opt-in, and an explicit `release` (or `SENTRY_RELEASE`) "
+        "is required when they're on. To keep today's behavior, set ";
+    const upgrade = 'and add `create_release: true` when you upgrade.';
+    for (final release in [
+      ['neither key', '', '`finalize_release: true` and `commits: auto` now, '],
+      [
+        'finalize_release: false',
+        '  finalize_release: false\n',
+        '`commits: auto` now, keep the values you already set, '
+      ],
+      [
+        'commits: false',
+        '  commits: false\n',
+        '`finalize_release: true` now, keep the values you already set, '
+      ],
+    ]) {
+      test('release notice names only the missing keys with ${release[0]}',
+          () async {
+        fs.file('pubspec.yaml').writeAsStringSync('$base${release[1]}');
         expect(await run(), 0);
-        expect(errors.lines, [warning(v4ReleaseDefaults)]);
+        expect(errors.lines, ['$releaseIntro${release[2]}$upgrade']);
         expect(output.lines.last, contains('with 1 warning'));
       });
     }
