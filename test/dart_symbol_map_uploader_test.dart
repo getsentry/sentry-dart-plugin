@@ -361,10 +361,16 @@ void main() {
         'written', () async {
       final mapFile = await _createTempMapFile(contents: _prettyMap);
       final originalBytes = await mapFile.readAsBytes();
-      final existingTempDirs = await _symbolMapTempDirs();
+      // The uploader creates its directory in this test's own system temp,
+      // so the test can remove it without touching other uploads.
+      final systemTemp = await Directory.systemTemp.createTemp(
+        'sentry-dart-symbol-map-test-system-temp-',
+      );
+      addTearDown(() => systemTemp.delete(recursive: true));
       final errors = StringBuffer();
       final log = Log(output: StringBuffer(), diagnostics: errors);
       final uploadedPaths = <String>[];
+      final deletedDirs = <String>[];
       final respond = _respond(
         debugIds: {
           'arm.symbols': 'debug-id-arm',
@@ -375,20 +381,23 @@ void main() {
       pm.handleStart = (command) async {
         // Removing the temp directory after it was created makes every copy
         // write fail, like a temp volume that filled up.
-        for (final dir in await _symbolMapTempDirs()) {
-          if (!existingTempDirs.any((d) => d.path == dir.path)) {
-            await dir.delete(recursive: true);
-          }
+        await for (final entity in systemTemp.list()) {
+          deletedDirs.add(entity.path);
+          await entity.delete(recursive: true);
         }
         return respond(command);
       };
 
-      await log.run(() => DartSymbolMapUploader.addDebugIdMarkerAndUpload(
-            config: _minimalConfig(),
-            symbolMapPath: mapFile.path,
-            debugFilePaths: ['arm.symbols', 'arm64.symbols'],
-          ));
+      await IOOverrides.runZoned(
+        () => log.run(() => DartSymbolMapUploader.addDebugIdMarkerAndUpload(
+              config: _minimalConfig(),
+              symbolMapPath: mapFile.path,
+              debugFilePaths: ['arm.symbols', 'arm64.symbols'],
+            )),
+        getSystemTempDirectory: () => systemTemp,
+      );
 
+      expect(deletedDirs, hasLength(1));
       expect(uploadedPaths, [mapFile.path, mapFile.path]);
       expect(log.warnings, 1);
       expect(errors.toString(), contains('Failed to write'));
@@ -450,16 +459,6 @@ Future<File> _createTempMapFile({String? contents}) async {
 /// A pretty-printed map with a trailing newline, which `jsonEncode` would not
 /// reproduce if the file were rewritten.
 const _prettyMap = '[\n  "symbol",\n  "name"\n]\n';
-
-Future<List<Directory>> _symbolMapTempDirs() async => [
-      await for (final entity in Directory.systemTemp.list())
-        if (entity is Directory &&
-            entity.path
-                .split(Platform.pathSeparator)
-                .last
-                .startsWith('sentry_dart_symbol_map_'))
-          entity,
-    ];
 
 String _uploadedMapPath(List<Object> command) =>
     command[command.length - 2].toString();
