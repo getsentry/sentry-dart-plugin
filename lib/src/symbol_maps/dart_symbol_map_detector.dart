@@ -5,6 +5,15 @@ import 'package:file/file.dart';
 import '../configuration.dart';
 import '../utils/log.dart';
 
+/// Map file names looked up in `symbols_path`. Other JSON files there are
+/// ignored, so unrelated files are never uploaded as a map.
+const _symbolsPathMapNames = [
+  'obfuscation.map.json', // Sentry docs
+  'map.json', // Flutter docs
+  'obfuscation-map.json',
+  'obfuscation_map.json',
+];
+
 const noDartSymbolMapMessage =
     "Skipping Dart symbol map uploads: no 'dart_symbol_map_path' provided.";
 
@@ -13,8 +22,8 @@ const noDartSymbolMapMessage =
 /// Candidates come from both locations, so a stale map in one of them is
 /// never picked over a fresh map in the other:
 /// - `<build_path>/app/obfuscation.map.json`, the path in the Sentry docs.
-/// - `.json` files directly inside `symbols_path`, where the Flutter docs put
-///   the map. Only searched when `symbols_path` is set explicitly and is not
+/// - Known map file names directly inside `symbols_path`, where the Flutter
+///   docs put the map. Only searched when `symbols_path` is set explicitly and is not
 ///   the project root, which is also its default.
 ///
 /// Only files shaped like an obfuscation map count. Returns the path of the
@@ -56,9 +65,9 @@ Future<String?> detectDartSymbolMap({
   }
 }
 
-/// `.json` files directly inside [symbolsFolder]. Symlinked files are skipped
-/// so that nothing outside the directory is picked up, and a [symbolsFolder]
-/// that resolves to the project root is not searched.
+/// Known map file names directly inside [symbolsFolder]. Symlinked files are
+/// skipped so that nothing outside the directory is picked up, and a
+/// [symbolsFolder] that resolves to the project root is not searched.
 Future<List<File>> _symbolsPathCandidates(
     FileSystem fs, String symbolsFolder) async {
   final directory = fs.directory(symbolsFolder);
@@ -66,22 +75,24 @@ Future<List<File>> _symbolsPathCandidates(
   final resolved = await directory.resolveSymbolicLinks();
   final root = await fs.currentDirectory.resolveSymbolicLinks();
   if (fs.path.equals(resolved, root)) return const [];
-  final files = await fs
-      .directory(resolved)
-      .list(followLinks: false)
-      .where((entity) => entity is File && entity.path.endsWith('.json'))
-      .cast<File>()
-      .toList();
-  return files..sort((a, b) => a.path.compareTo(b.path));
+  final files = <File>[];
+  for (final name in _symbolsPathMapNames) {
+    final path = fs.path.join(resolved, name);
+    if (await fs.type(path, followLinks: false) == FileSystemEntityType.file) {
+      files.add(fs.file(path));
+    }
+  }
+  return files;
 }
 
-/// A Dart obfuscation map is a flat JSON array of strings holding pairs of
-/// original and obfuscated names.
+/// A Dart obfuscation map is a non-empty flat JSON array of strings holding
+/// pairs of original and obfuscated names.
 Future<bool> _isObfuscationMap(File file) async {
   try {
     if (!await file.exists()) return false;
     final decoded = jsonDecode(await file.readAsString());
     return decoded is List &&
+        decoded.isNotEmpty &&
         decoded.length.isEven &&
         decoded.every((entry) => entry is String);
   } on FormatException {

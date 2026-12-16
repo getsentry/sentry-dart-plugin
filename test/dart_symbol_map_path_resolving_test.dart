@@ -202,6 +202,7 @@ void main() {
       'an odd-length array': '["a", "b", "c"]',
       'a nested array': '[["a"], ["b"]]',
       'an array with non-strings': '[1, 2]',
+      'an empty array': '[]',
     }.entries) {
       test('ignores ${entry.key} without a warning', () async {
         fixture.fs.file('build/app/obfuscation.map.json')
@@ -210,21 +211,45 @@ void main() {
         fixture.fs.file('out/android/map.json')
           ..createSync(recursive: true)
           ..writeAsStringSync(entry.value);
-        fixture.writeMap('out/android/real.json');
+        fixture.writeMap('out/android/obfuscation_map.json');
 
         final result = await fixture.detect(symbolsPath: 'out/android');
 
-        expect(result, '/proj/out/android/real.json');
+        expect(result, '/proj/out/android/obfuscation_map.json');
         expect(fixture.log.warnings, 0);
       });
     }
 
     test('does not search a symbols_path that links to the project root',
         () async {
-      fixture.writeMap('notes.json');
+      fixture.writeMap('map.json');
       fixture.fs.link('/proj/syms').createSync('/proj');
 
       final result = await fixture.detect(symbolsPath: 'syms');
+
+      expect(result, isNull);
+      expect(fixture.log.warnings, 0);
+    });
+
+    for (final name in [
+      'obfuscation.map.json',
+      'map.json',
+      'obfuscation-map.json',
+      'obfuscation_map.json',
+    ]) {
+      test('detects $name in symbols_path', () async {
+        fixture.writeMap('out/android/$name');
+
+        final result = await fixture.detect(symbolsPath: 'out/android');
+
+        expect(result, '/proj/out/android/$name');
+      });
+    }
+
+    test('ignores other JSON files in symbols_path', () async {
+      fixture.writeMap('out/android/strings.json');
+
+      final result = await fixture.detect(symbolsPath: 'out/android');
 
       expect(result, isNull);
       expect(fixture.log.warnings, 0);
