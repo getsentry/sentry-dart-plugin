@@ -1,14 +1,5 @@
 # Changelog
 
-## Unreleased
-
-### Features
-
-- Upload the Java/Kotlin sources of Android builds, so JVM frames get source context without the Sentry Android Gradle Plugin by @lucas-zimerman in [#457](https://github.com/getsentry/sentry-dart-plugin/pull/457)
-  - Off by default: set `upload_jvm_sources: true`. Each R8 build's sources are uploaded as a source bundle that the SDK matches at runtime, like the ProGuard mapping. Needs a `sentry_flutter` version that reports the bundle ID.
-  - Sources are taken from `android/app/src/*/{java,kotlin}`. Set `jvm_source_paths` to upload other folders.
-  - Skipped when `proguard_uuid` is set or when the Sentry Android Gradle Plugin already uploads the sources.
-
 ## 3.7.0
 
 ### Features
