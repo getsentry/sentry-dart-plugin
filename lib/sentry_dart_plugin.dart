@@ -13,6 +13,7 @@ import 'src/utils/flutter_debug_files.dart';
 import 'src/symbol_maps/dart_symbol_map.dart';
 import 'src/utils/injector.dart';
 import 'src/utils/log.dart';
+import 'src/utils/sentry_cli_args.dart';
 import 'src/utils/extensions.dart';
 import 'src/utils/source_map_warnings.dart';
 
@@ -106,12 +107,12 @@ class SentryDartPlugin {
 
     List<String> params = [];
 
-    _setUrlAndTokenAndLog(params);
+    params.addAll(_configuration.baseArgs());
 
     params.add('debug-files');
     params.add('upload');
 
-    _addOrgAndProject(params);
+    params.addAll(_configuration.orgProjectArgs());
 
     if (_configuration.uploadSources) {
       params.add('--include-sources');
@@ -280,9 +281,9 @@ class SentryDartPlugin {
   /// Returns whether the upload succeeded.
   Future<bool> _uploadProguardMapping(String mapping, String uuid) async {
     final params = <String>[];
-    _setUrlAndTokenAndLog(params);
+    params.addAll(_configuration.baseArgs());
     params.add('upload-proguard');
-    _addOrgAndProject(params);
+    params.addAll(_configuration.orgProjectArgs());
     params.addAll(['--uuid', uuid, mapping]);
     try {
       final outcome =
@@ -324,22 +325,6 @@ class SentryDartPlugin {
     return result;
   }
 
-  List<String> _baseCliParams({bool addReleases = false}) {
-    final params = <String>[];
-    if (addReleases) {
-      params.add('releases');
-    }
-    _addOrgAndProject(params);
-    return params;
-  }
-
-  List<String> _releasesCliParams() {
-    final params = <String>[];
-    _setUrlAndTokenAndLog(params);
-    params.addAll(_baseCliParams(addReleases: true));
-    return params;
-  }
-
   /// Upload Dart symbol map(s) if configured.
   /// This is needed to symbolicate Flutter issue titles for obfuscated builds.
   Future<void> _tryUploadDartSymbolMap() async {
@@ -354,18 +339,18 @@ class SentryDartPlugin {
   }
 
   Future<void> _executeNewRelease(String release) async {
-    await _executeAndLog(
-        'Create release $release', [..._releasesCliParams(), 'new', release]);
+    await _executeAndLog('Create release $release',
+        [..._configuration.releasesArgs(), 'new', release]);
   }
 
   Future<void> _executeFinalizeRelease(String release) async {
     await _executeAndLog('Finalize release $release',
-        [..._releasesCliParams(), 'finalize', release]);
+        [..._configuration.releasesArgs(), 'finalize', release]);
   }
 
   Future<void> _executeSetCommits(String release) async {
     final params = [
-      ..._releasesCliParams(),
+      ..._configuration.releasesArgs(),
       'set-commits',
       release,
     ];
@@ -472,7 +457,7 @@ class SentryDartPlugin {
       params.add(path);
     }
 
-    params.addAll(_baseCliParams());
+    params.addAll(_configuration.orgProjectArgs());
 
     await _executeAndLog(
         'Inject debug IDs in ${_configuration.webBuildFilesFolder}', params,
@@ -486,7 +471,7 @@ class SentryDartPlugin {
       required SourceMapWarnings warnings}) async {
     List<String> params = [];
 
-    _setUrlAndTokenAndLog(params);
+    params.addAll(_configuration.baseArgs());
     params.add('sourcemaps');
     params.add('upload');
     params.add('--release');
@@ -530,7 +515,7 @@ class SentryDartPlugin {
       params.add(ignorePattern);
     }
 
-    params.addAll(_baseCliParams());
+    params.addAll(_configuration.orgProjectArgs());
 
     await _runWebUpload(params, warnings);
   }
@@ -632,11 +617,11 @@ class SentryDartPlugin {
         params.add(urlPrefix);
       }
 
-      _addOrgAndProject(params);
+      params.addAll(_configuration.orgProjectArgs());
     }
 
     final params = <String>[];
-    _setUrlAndTokenAndLog(params);
+    params.addAll(_configuration.baseArgs());
 
     // upload source maps (js and map)
     List<String> releaseJsFilesParams = [];
@@ -755,23 +740,6 @@ class SentryDartPlugin {
     }
   }
 
-  void _setUrlAndTokenAndLog(List<String> params) {
-    if (_configuration.url != null) {
-      params.add('--url');
-      params.add(_configuration.url!);
-    }
-
-    if (_configuration.authToken != null) {
-      params.add('--auth-token');
-      params.add(_configuration.authToken!);
-    }
-
-    if (_configuration.logLevel != null) {
-      params.add('--log-level');
-      params.add(_configuration.logLevel!);
-    }
-  }
-
   Future<CliOutcome> _executeAndLog(String operation, List<String> params,
           {Future<String?> Function(String)? formatWarning,
           void Function(String)? onStdoutLine}) =>
@@ -784,18 +752,6 @@ class SentryDartPlugin {
   void _addWait(List<String> params) {
     if (_configuration.waitForProcessing) {
       params.add('--wait');
-    }
-  }
-
-  void _addOrgAndProject(List<String> params) {
-    if (_configuration.org != null) {
-      params.add('--org');
-      params.add(_configuration.org!);
-    }
-
-    if (_configuration.project != null) {
-      params.add('--project');
-      params.add(_configuration.project!);
     }
   }
 }
