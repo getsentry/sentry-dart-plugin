@@ -27,16 +27,15 @@ Future<String?> detectDartSymbolMap({
   final candidates = <File>[
     fs.file(
         fs.path.join(config.buildFilesFolder, 'app', 'obfuscation.map.json')),
-    if (config.symbolsPathIsExplicit &&
-        !fs.path.equals(
-            fs.path.absolute(config.symbolsFolder), fs.currentDirectory.path))
-      ...await _jsonFilesIn(fs.directory(config.symbolsFolder)),
+    if (config.symbolsPathIsExplicit)
+      ...await _symbolsPathCandidates(fs, config.symbolsFolder),
   ];
 
+  // Resolved paths, so a map reached through a symlink counts once.
   final maps = <String>{};
   for (final file in candidates) {
     if (await _isObfuscationMap(file)) {
-      maps.add(fs.path.normalize(file.absolute.path));
+      maps.add(await file.resolveSymbolicLinks());
     }
   }
 
@@ -57,10 +56,19 @@ Future<String?> detectDartSymbolMap({
   }
 }
 
-Future<List<File>> _jsonFilesIn(Directory directory) async {
+/// `.json` files directly inside [symbolsFolder]. Symlinked files are skipped
+/// so that nothing outside the directory is picked up, and a [symbolsFolder]
+/// that resolves to the project root is not searched.
+Future<List<File>> _symbolsPathCandidates(
+    FileSystem fs, String symbolsFolder) async {
+  final directory = fs.directory(symbolsFolder);
   if (!await directory.exists()) return const [];
-  final files = await directory
-      .list()
+  final resolved = await directory.resolveSymbolicLinks();
+  final root = await fs.currentDirectory.resolveSymbolicLinks();
+  if (fs.path.equals(resolved, root)) return const [];
+  final files = await fs
+      .directory(resolved)
+      .list(followLinks: false)
       .where((entity) => entity is File && entity.path.endsWith('.json'))
       .cast<File>()
       .toList();

@@ -1,5 +1,8 @@
 import 'dart:convert';
+import 'dart:io' as io;
 
+import 'package:file/file.dart';
+import 'package:file/local.dart';
 import 'package:file/memory.dart';
 import 'package:process/process.dart';
 import 'package:test/test.dart';
@@ -11,7 +14,8 @@ import 'package:sentry_dart_plugin/src/utils/injector.dart';
 import 'package:sentry_dart_plugin/src/utils/log.dart';
 import 'package:sentry_dart_plugin/src/utils/path.dart';
 
-import 'dart_symbol_map_uploader_test.dart' show MockProcessManager;
+import 'dart_symbol_map_uploader_test.dart'
+    show MockProcess, MockProcessManager;
 
 void main() {
   group('resolveFilePath for dartSymbolMapPath', () {
@@ -215,6 +219,17 @@ void main() {
       });
     }
 
+    test('does not search a symbols_path that links to the project root',
+        () async {
+      fixture.writeMap('notes.json');
+      fixture.fs.link('/proj/syms').createSync('/proj');
+
+      final result = await fixture.detect(symbolsPath: 'syms');
+
+      expect(result, isNull);
+      expect(fixture.log.warnings, 0);
+    });
+
     test('returns null without a warning when nothing is found', () async {
       final result = await fixture.detect(symbolsPath: 'out/android');
 
@@ -240,17 +255,6 @@ void main() {
 
     Iterable<String> mapUploads() =>
         pm.commandLog.where((c) => c.contains('dart-symbol-map upload'));
-
-    test('uploads the auto-detected map', () async {
-      fixture.writeMap('build/app/obfuscation.map.json');
-
-      await fixture.upload(symbolsPath: 'out/android');
-
-      expect(mapUploads(), [
-        endsWith('/proj/build/app/obfuscation.map.json '
-            '/proj/out/android/app.android-arm64.symbols'),
-      ]);
-    });
 
     test('explicit dart_symbol_map_path wins over detection', () async {
       fixture.writeMap('build/app/obfuscation.map.json');
@@ -291,6 +295,98 @@ void main() {
 
       expect(pm.commandLog, isEmpty);
       expect(fixture.log.warnings, 1);
+    });
+  });
+
+  group('with a real file system', () {
+    const fs = LocalFileSystem();
+    late Directory temp;
+    late StringBuffer output;
+    late Log log;
+
+    setUp(() {
+      temp = fs.systemTempDirectory.createTempSync('dart_symbol_map_test');
+      output = StringBuffer();
+      log = Log(output: output, diagnostics: StringBuffer())
+        ..configure('info', null);
+    });
+
+    tearDown(() => temp.deleteSync(recursive: true));
+
+    String inTemp(String path) => fs.path.join(temp.path, path);
+
+    File writeMap(String path, List<String> entries) => fs.file(inTemp(path))
+      ..createSync(recursive: true)
+      ..writeAsStringSync(jsonEncode(entries));
+
+    Configuration config(String symbolsPath) => Configuration()
+      ..buildFilesFolder = inTemp('build')
+      ..symbolsFolder = inTemp(symbolsPath)
+      ..symbolsPathIsExplicit = true
+      ..dartSymbolMapPath = null
+      ..cliPath = 'mock-cli'
+      ..org = 'o'
+      ..project = 'p'
+      ..url = null
+      ..authToken = null
+      ..logLevel = null;
+
+    test('ignores a symlinked map file inside symbols_path', () async {
+      final outside = writeMap('outside/notes.json', ['a', 'b']);
+      fs.directory(inTemp('out/android')).createSync(recursive: true);
+      fs.link(inTemp('out/android/map.json')).createSync(outside.path);
+
+      final result = await log.run(
+          () => detectDartSymbolMap(fs: fs, config: config('out/android')));
+
+      expect(result, isNull);
+      expect(log.warnings, 0);
+    });
+
+    test('counts a map once when symbols_path links to build/app', () async {
+      final map = writeMap('build/app/obfuscation.map.json', ['a', 'b']);
+      fs.link(inTemp('symbols')).createSync(inTemp('build/app'));
+
+      final result = await log
+          .run(() => detectDartSymbolMap(fs: fs, config: config('symbols')));
+
+      expect(result, map.resolveSymbolicLinksSync());
+      expect(log.warnings, 0);
+    });
+
+    test('uploads the contents of the auto-detected map', () async {
+      writeMap('build/app/obfuscation.map.json', ['MaterialApp', 'ex']);
+      final debugFile = fs.file(inTemp('out/android/app.android-arm64.symbols'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('fake');
+      final uploads = <List<Object>>[];
+      final pm = MockProcessManager()
+        ..handleStart = (args) async {
+          if (args.contains('dart-symbol-map')) {
+            // Read the map the CLI receives while the upload runs.
+            final mapPath = args[args.length - 2] as String;
+            uploads.add(
+                [jsonDecode(io.File(mapPath).readAsStringSync()), args.last]);
+            return MockProcess(0);
+          }
+          return MockProcess(0,
+              stdoutText: jsonEncode({
+                'variants': [
+                  {'debug_id': 'debug-id-arm64'}
+                ]
+              }));
+        };
+      injector.registerSingleton<ProcessManager>(() => pm, override: true);
+
+      await log.run(
+          () => uploadDartSymbolMap(fs: fs, config: config('out/android')));
+
+      expect(uploads, [
+        [
+          ['SENTRY_DEBUG_ID_MARKER', 'debug-id-arm64', 'MaterialApp', 'ex'],
+          fs.path.normalize(debugFile.absolute.path),
+        ],
+      ]);
     });
   });
 }
