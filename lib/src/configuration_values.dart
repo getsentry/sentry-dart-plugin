@@ -2,6 +2,8 @@
 import 'package:sentry_dart_plugin/src/utils/config-reader/config_reader.dart';
 
 import 'configuration_log.dart';
+import 'utils/log.dart';
+import 'v4_notices.dart';
 
 class ConfigurationValues {
   final String? version;
@@ -81,6 +83,15 @@ class ConfigurationValues {
       }
       sentryArguments[components[1]] = components.sublist(2).join('=');
     }
+    for (final alias in const {
+      'upload_native_symbols': 'upload_debug_symbols',
+      'include_native_sources': 'upload_sources',
+    }.entries) {
+      if (sentryArguments.containsKey(alias.key)) {
+        Log.current.warnAlways(v4RenamedKey(alias.key, alias.value));
+      }
+    }
+    warnRemovedInV4(sentryArguments.containsKey);
     boolFromString(String? value) {
       return value == "true"
           ? true
@@ -136,6 +147,7 @@ class ConfigurationValues {
   }
 
   factory ConfigurationValues.fromReader(ConfigReader configReader) {
+    warnRemovedInV4(configReader.contains);
     return ConfigurationValues(
       version: configReader.getString('version'),
       name: configReader.getString('name'),

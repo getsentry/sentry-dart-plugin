@@ -42,8 +42,7 @@ class FallbackConfigReader implements ConfigReader {
 
   @override
   bool contains(String key) {
-    return _configReader?.contains(key) ??
-        _fallbackConfigReader?.contains(key) ??
-        false;
+    return (_configReader?.contains(key) ?? false) ||
+        (_fallbackConfigReader?.contains(key) ?? false);
   }
 }
