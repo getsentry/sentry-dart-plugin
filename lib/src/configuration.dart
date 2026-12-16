@@ -66,10 +66,11 @@ class Configuration {
 
   /// The Apps version, defaults to [version] from pubspec
   /// Example, version: 2.0.0+1, in this case the version is 2.0.0+1
-  late String version;
+  /// Null when neither the configuration nor pubspec.yaml sets one.
+  String? version;
 
   /// The Apps name, defaults to [name] from pubspec
-  late String name;
+  String? name;
 
   /// the Web Build folder, defaults to `web`.
   /// Relative to the [buildFilesFolder] so the default resolves to `build/web`.
@@ -139,14 +140,15 @@ class Configuration {
   /// Defaults to an empty list (no paths ignored).
   late List<String> ignoreWebSourcePaths;
 
-  /// Loads the configuration values
-  Future<void> getConfigValues(List<String> cliArguments) async {
+  /// Loads the configuration values. Reads files only: call [prepareCli]
+  /// after [validateConfigValues] to download and check sentry-cli.
+  Future<void> getConfigValues(ConfigurationValues argsConfig) async {
     final diagnostics = ConfigurationLog();
     final pubspec = ConfigReader.getPubspec();
     loadConfig(
       pubspec: pubspec,
       diagnostics: diagnostics,
-      argsConfig: ConfigurationValues.fromArguments(cliArguments),
+      argsConfig: argsConfig,
       fileConfig: ConfigurationValues.fromReader(
           ConfigReader(pubspec: pubspec, sources: diagnostics.fileSources)),
       platformEnvConfig: ConfigurationValues.fromPlatformEnvironment(
@@ -157,7 +159,6 @@ class Configuration {
     Log.current.configure(
         logLevel, authToken ?? Platform.environment['SENTRY_AUTH_TOKEN']);
     if (Log.current.verbose) _logResolved(diagnostics);
-    await _findAndSetCliPath();
   }
 
   void loadConfig({
@@ -190,8 +191,8 @@ class Configuration {
     }
     release = configValues.release;
     dist = configValues.dist;
-    version = configValues.version ?? pubspec['version'].toString();
-    name = configValues.name ?? pubspec['name'].toString();
+    version = configValues.version ?? pubspec['version']?.toString();
+    name = configValues.name ?? pubspec['name']?.toString();
     uploadDebugSymbols = configValues.uploadDebugSymbols ?? true;
     debugSymbolsRequested = configValues.uploadDebugSymbols == true ||
         (configValues.symbolsPath?.isNotEmpty ?? false);
@@ -235,14 +236,17 @@ class Configuration {
     ignoreWebSourcePaths = configValues.ignoreWebSourcePaths ?? [];
   }
 
-  String get effectiveRelease {
+  /// Null when the release isn't set and can't be derived; see
+  /// [releaseProblem].
+  String? get effectiveRelease {
     final configRelease = this.release ?? "";
     if (configRelease.isNotEmpty) {
       // Don't mutate release users provide through env or plugin config.
       return configRelease;
     }
+    if (releaseProblem != null) return null;
 
-    var release = name;
+    var release = name!;
 
     if (!release.contains('@')) {
       release += '@$version';
@@ -267,11 +271,28 @@ class Configuration {
       return dist!;
     }
 
-    if (version.contains('+')) {
+    final version = this.version;
+    if (version != null && version.contains('+')) {
       final values = version.split('+');
       return values.last;
     }
     return null;
+  }
+
+  /// Why the release can't be derived from name and version, or null.
+  String? get releaseProblem {
+    if ((release ?? '').isNotEmpty) return null;
+    final name = this.name ?? '';
+    final missing = name.trim().isEmpty
+        ? 'name'
+        : !name.contains('@') && (version ?? '').trim().isEmpty
+            ? 'version'
+            : null;
+    if (missing == null) return null;
+    return 'Cannot derive the release: no $missing is set. Add $missing to '
+        'pubspec.yaml or set $missing with --sentry-define=$missing=<value>, '
+        'or set the release with SENTRY_RELEASE or '
+        '--sentry-define=release=<release>.';
   }
 
   void _logResolved(ConfigurationLog diagnostics) {
@@ -279,7 +300,7 @@ class Configuration {
     final fallbackSources = <String, String>{
       'name': 'pubspec.yaml',
       'version': 'pubspec.yaml',
-      'release': 'derived from name and version',
+      if (releaseProblem == null) 'release': 'derived from name and version',
       if (effectiveDist != null) 'dist': 'derived from version',
     };
     Object? cliSetting(String key, String? configured, String variable) {
@@ -290,7 +311,7 @@ class Configuration {
       return env[variable];
     }
 
-    if (release?.isEmpty == true) {
+    if (release?.isEmpty == true && releaseProblem == null) {
       diagnostics.selected('release', fallbackSources['release']!);
     }
     if (dist?.isEmpty == true) {
@@ -328,7 +349,7 @@ class Configuration {
   }
 
   /// Validates the configuration values and log an error if required fields
-  /// are missing
+  /// are missing. Starts no process and downloads nothing.
   bool validateConfigValues() {
     final environments = Platform.environment;
 
@@ -349,15 +370,26 @@ class Configuration {
       successful = false;
     }
 
+    final releaseProblem = this.releaseProblem;
+    if (releaseProblem != null) {
+      Log.current.error(releaseProblem);
+      successful = false;
+    }
+
+    return successful;
+  }
+
+  /// Finds or downloads sentry-cli and checks that it runs.
+  Future<bool> prepareCli() async {
+    await _findAndSetCliPath();
     try {
       injector.get<ProcessManager>().runSync([cliPath!, 'help']);
     } on Exception catch (exception) {
       Log.current.error(
           'sentry-cli is not available, please follow https://docs.sentry.io/product/cli/installation/ \n$exception');
-      successful = false;
+      return false;
     }
-
-    return successful;
+    return true;
   }
 
   Future<void> _findAndSetCliPath() async {
