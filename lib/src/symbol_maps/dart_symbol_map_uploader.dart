@@ -56,6 +56,8 @@ class DartSymbolMapUploader {
     final counts = <CliOutcome, int>{};
     final List<dynamic>? tail = await _readMapWithoutMarker(symbolMapPath);
     final Directory? tempDir = tail == null ? null : await _createTempDir();
+    // Cleared after a failed copy write so the rest upload the original.
+    var writeCopies = tempDir != null;
 
     try {
       for (final String debugFilePath in debugFilePaths) {
@@ -74,17 +76,25 @@ class DartSymbolMapUploader {
               '${lookup.reason}. Uploading the obfuscation map without it.');
         }
 
-        // A missing ID uploads the copy without a marker.
-        final String uploadPath = tail == null || tempDir == null
-            ? symbolMapPath
-            : await _writeMapCopy(
-                tempDir: tempDir,
-                symbolMapPath: symbolMapPath,
-                contents: [
-                  if (debugId != null) ...[_debugIdMarker, debugId],
-                  ...tail,
-                ],
-              );
+        var uploadPath = symbolMapPath;
+        if (writeCopies && tail != null && tempDir != null) {
+          try {
+            // A missing ID uploads the copy without a marker.
+            uploadPath = await _writeMapCopy(
+              tempDir: tempDir,
+              symbolMapPath: symbolMapPath,
+              contents: [
+                if (debugId != null) ...[_debugIdMarker, debugId],
+                ...tail,
+              ],
+            );
+          } catch (e) {
+            Log.current.warn(
+                'Failed to write a copy of the Dart symbol map before upload, '
+                'uploading the original instead: $e');
+            writeCopies = false;
+          }
+        }
 
         Log.current.debug(
             "Uploading Dart symbol map '$symbolMapPath' paired with '$debugFilePath'");
