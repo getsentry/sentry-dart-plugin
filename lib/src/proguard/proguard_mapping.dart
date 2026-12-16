@@ -60,7 +60,7 @@ String proguardUuidFromMapId(String mapId) =>
 
 /// Prefix of the name the JVM source bundle ID is derived from, so it never
 /// equals the ProGuard UUID of the same map ID.
-const _jvmSourceBundleIdPrefix = 'sentry-jvm-source-bundle:';
+const _jvmSourceBundleIdPrefix = 'sentry-jvm-source-bundle';
 
 /// The debug ID the Java/Kotlin source bundle of an R8 build is uploaded
 /// under: `UUID.nameUUIDFromBytes("sentry-jvm-source-bundle:<mapId>")`.
@@ -70,7 +70,7 @@ const _jvmSourceBundleIdPrefix = 'sentry-jvm-source-bundle:';
 /// [proguardUuidFromMapId] on purpose: a mapping and a source bundle are
 /// separate debug files on the server.
 String jvmSourceBundleIdFromMapId(String mapId) =>
-    _formatUuid(_uuid3('$_jvmSourceBundleIdPrefix${mapId.toLowerCase()}'));
+    _formatUuid(_uuid3('$_jvmSourceBundleIdPrefix:${mapId.toLowerCase()}'));
 
 Uint8List _uuid3(String name) {
   final bytes = Uint8List.fromList(md5.convert(utf8.encode(name)).bytes);
