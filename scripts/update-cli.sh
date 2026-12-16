@@ -39,6 +39,13 @@ EOF
     linuxX64=$(hashFor linux-x64)
     windowsArm64=$(hashFor windows-arm64.exe)
     windowsX64=$(hashFor windows-x64.exe)
+    # The plugin downloads the gzipped binaries.
+    darwinArm64Gz=$(hashFor darwin-arm64.gz)
+    darwinX64Gz=$(hashFor darwin-x64.gz)
+    linuxArm64Gz=$(hashFor linux-arm64.gz)
+    linuxX64Gz=$(hashFor linux-x64.gz)
+    windowsArm64Gz=$(hashFor windows-arm64.exe.gz)
+    windowsX64Gz=$(hashFor windows-x64.exe.gz)
 
     echo "Updating $file"
     cat >$file <<EOT
@@ -55,31 +62,37 @@ final currentCLISources = {
     'sentry-darwin-arm64',
     _version,
     '$darwinArm64',
+    '$darwinArm64Gz',
   ),
   HostPlatform.darwinX64: CLISource(
     'sentry-darwin-x64',
     _version,
     '$darwinX64',
+    '$darwinX64Gz',
   ),
   HostPlatform.linuxArm64: CLISource(
     'sentry-linux-arm64',
     _version,
     '$linuxArm64',
+    '$linuxArm64Gz',
   ),
   HostPlatform.linuxX64: CLISource(
     'sentry-linux-x64',
     _version,
     '$linuxX64',
+    '$linuxX64Gz',
   ),
   HostPlatform.windowsArm64: CLISource(
     'sentry-windows-arm64.exe',
     _version,
     '$windowsArm64',
+    '$windowsArm64Gz',
   ),
   HostPlatform.windowsX64: CLISource(
     'sentry-windows-x64.exe',
     _version,
     '$windowsX64',
+    '$windowsX64Gz',
   ),
 };
 EOT

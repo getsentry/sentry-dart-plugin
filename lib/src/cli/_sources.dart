@@ -11,30 +11,36 @@ final currentCLISources = {
     'sentry-darwin-arm64',
     _version,
     '16464bfc613972efe2048d6e00b3449460536bc21a9042c1325e3deb837371b2',
+    '475be1288077ab3d2cdcb80ac082351237337d01bd48a3b756f6903715fccd4f',
   ),
   HostPlatform.darwinX64: CLISource(
     'sentry-darwin-x64',
     _version,
     '72b901dd8a63d28ba69c5f93cb5e30cdcaa348f1c5622f4da11e6fe005df3c87',
+    '7c4b47ae45be5a59d89f73d8c88b68c52ac296fab0f776c2e4af94906e8da1eb',
   ),
   HostPlatform.linuxArm64: CLISource(
     'sentry-linux-arm64',
     _version,
     '733c20bb926b259f91018dc913a00b7da86fdba59eaec0a09b807ed34b08b854',
+    '194d69cae5374d4e73d68c3a7f5cd58dd285f94f9c5a4b7dee79e56043eacd9a',
   ),
   HostPlatform.linuxX64: CLISource(
     'sentry-linux-x64',
     _version,
     'c7b98a6de3fbe85fc3ed7cda85f9f4cc72e2ddeee386679bd9a437cdb834f3dd',
+    '5bd661f62d91a57553d924435807f029cd1d1bc5b8b774c5abe2986ec2dd93f9',
   ),
   HostPlatform.windowsArm64: CLISource(
     'sentry-windows-arm64.exe',
     _version,
     '0023d78eb6dc151b09d9d29c9f277b91531fb03d7718512f78d7adaaa607c944',
+    '40c835aafe5884955e294fe35cb1e531c8ede221eab9e6a5c5f360ecb3b4ba41',
   ),
   HostPlatform.windowsX64: CLISource(
     'sentry-windows-x64.exe',
     _version,
     '8710c2751835f42d69f7ee2047342cb4202a21df061ecbcfd0e0eb9b14c6b885',
+    '808820daf689b679c7aa89f8a787289fa82993179291fcb2d6de9f6b16d25fe1',
   ),
 };
