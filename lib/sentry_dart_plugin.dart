@@ -325,12 +325,6 @@ class SentryDartPlugin {
     return result;
   }
 
-  List<String> _releasesCliParams() => [
-        ..._configuration.baseArgs(),
-        'releases',
-        ..._configuration.orgProjectArgs(),
-      ];
-
   /// Upload Dart symbol map(s) if configured.
   /// This is needed to symbolicate Flutter issue titles for obfuscated builds.
   Future<void> _tryUploadDartSymbolMap() async {
@@ -345,18 +339,18 @@ class SentryDartPlugin {
   }
 
   Future<void> _executeNewRelease(String release) async {
-    await _executeAndLog(
-        'Create release $release', [..._releasesCliParams(), 'new', release]);
+    await _executeAndLog('Create release $release',
+        [..._configuration.releasesArgs(), 'new', release]);
   }
 
   Future<void> _executeFinalizeRelease(String release) async {
     await _executeAndLog('Finalize release $release',
-        [..._releasesCliParams(), 'finalize', release]);
+        [..._configuration.releasesArgs(), 'finalize', release]);
   }
 
   Future<void> _executeSetCommits(String release) async {
     final params = [
-      ..._releasesCliParams(),
+      ..._configuration.releasesArgs(),
       'set-commits',
       release,
     ];
