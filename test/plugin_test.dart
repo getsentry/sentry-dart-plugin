@@ -353,6 +353,173 @@ void main() {
               expect(uploads(commandLog), isEmpty);
             });
           }
+
+          group('jvm sources', () {
+            // UUID.nameUUIDFromBytes('sentry-jvm-source-bundle:1bab4a8')
+            const bundleId = 'ed7e3acd-1bf5-3229-9f64-3cc9929cad9e';
+            const kotlinFile =
+                'android/app/src/main/kotlin/io/sentry/sample/MainActivity.kt';
+
+            Iterable<String> jvmCommands(Iterable<String> commandLog) =>
+                commandLog.where((c) =>
+                    c.contains('bundle-jvm') || c.contains('--type jvm'));
+
+            setUp(() {
+              fs.file(kotlinFile)
+                ..createSync(recursive: true)
+                ..writeAsStringSync('class MainActivity');
+            });
+
+            test('is off by default', () async {
+              final commandLog = await runWith(version, '');
+
+              expect(jvmCommands(commandLog), isEmpty);
+            });
+
+            test('bundles the sources under the ID of the R8 map ID', () async {
+              final commandLog =
+                  await runWith(version, 'upload_jvm_sources: true');
+
+              final commands = jvmCommands(commandLog).toList();
+              expect(commands, hasLength(2));
+              expect(
+                  commands[0],
+                  matches(RegExp(
+                      '^${RegExp.escape('$cli $commonArgs debug-files bundle-jvm $orgAndProject --output ')}'
+                      r'\S+/bundles '
+                      '${RegExp.escape('--debug-id $bundleId ')}'
+                      r'\S+/sources$')));
+              expect(
+                  commands[1],
+                  matches(RegExp(
+                      '^${RegExp.escape('$cli $commonArgs debug-files upload $orgAndProject --type jvm ')}'
+                      r'\S+/bundles$')));
+              // After the mapping, before the release.
+              expect(
+                  commandLog.toList().indexOf(commands[0]),
+                  greaterThan(commandLog
+                      .toList()
+                      .indexWhere((c) => c.contains('upload-proguard'))));
+              expect(
+                  commandLog.toList().indexOf(commands[1]),
+                  lessThan(commandLog.toList().indexOf(
+                      '$cli $commonArgs releases $orgAndProject new $release')));
+            });
+
+            test('stages the sources by package path and cleans up', () async {
+              late List<String> staged;
+              pm.onCommand = (command) {
+                if (command.contains('bundle-jvm')) {
+                  final dir = fs.directory(command.split(' ').last);
+                  staged = dir
+                      .listSync(recursive: true)
+                      .whereType<File>()
+                      .map((f) => fs.path.relative(f.path, from: dir.path))
+                      .toList();
+                }
+              };
+
+              await runWith(version, 'upload_jvm_sources: true');
+
+              expect(staged, ['io/sentry/sample/MainActivity.kt']);
+              expect(
+                  fs.systemTempDirectory
+                      .listSync()
+                      .where((e) => e.path.contains('sentry_jvm_sources')),
+                  isEmpty);
+            });
+
+            test('bundles once per distinct map ID', () async {
+              const free =
+                  '$buildDir/app/outputs/mapping/freeRelease/mapping.txt';
+              writeMapping(free,
+                  'f9245ea8f32c0d479b2e12eac7d01f87792e3464ee8d263e8a365d7651196605');
+              writeMapping(
+                  '$buildDir/app/outputs/mapping/copy/mapping.txt', mapId);
+
+              final commandLog =
+                  await runWith(version, 'upload_jvm_sources: true');
+
+              final bundles = jvmCommands(commandLog)
+                  .where((c) => c.contains('bundle-jvm'))
+                  .map((c) => RegExp(r'--debug-id (\S+)').firstMatch(c)![1])
+                  .toSet();
+              expect(
+                  bundles, {bundleId, 'f702ceeb-7534-3c3d-b3e8-2e73adb06104'});
+              expect(
+                  jvmCommands(commandLog)
+                      .where((c) => c.contains('--type jvm')),
+                  hasLength(1));
+            });
+
+            test('uses jvm_source_paths', () async {
+              fs.file('custom/src/io/Foo.java').createSync(recursive: true);
+              late String bundled;
+              pm.onCommand = (command) {
+                if (command.contains('bundle-jvm')) {
+                  bundled = fs
+                      .directory(command.split(' ').last)
+                      .listSync(recursive: true)
+                      .whereType<File>()
+                      .map((f) => fs.path.basename(f.path))
+                      .join(',');
+                }
+              };
+
+              await runWith(version, '''
+                upload_jvm_sources: true
+                jvm_source_paths: [custom/src]
+              ''');
+
+              expect(bundled, 'Foo.java');
+            });
+
+            test('a failed upload does not stop the release', () async {
+              pm.failCommandsContaining = 'bundle-jvm';
+
+              final commandLog =
+                  await runWith(version, 'upload_jvm_sources: true');
+
+              expect(
+                  commandLog,
+                  contains(
+                      '$cli $commonArgs releases $orgAndProject finalize $release'));
+            });
+
+            for (final config in [
+              'proguard_uuid: $uuid',
+              'proguard_mapping_path: missing.txt',
+            ]) {
+              test('skips with config "$config"', () async {
+                final commandLog =
+                    await runWith(version, 'upload_jvm_sources: true\n$config');
+
+                expect(jvmCommands(commandLog), isEmpty);
+              });
+            }
+
+            test('skips without sources', () async {
+              fs.directory('android').deleteSync(recursive: true);
+
+              final commandLog =
+                  await runWith(version, 'upload_jvm_sources: true');
+
+              expect(jvmCommands(commandLog), isEmpty);
+            });
+
+            test('skips when the Sentry Android Gradle Plugin bundles them',
+                () async {
+              fs.file(
+                  '$buildDir/app/intermediates/assets/release/mergeReleaseAssets/sentry-debug-meta.properties')
+                ..createSync(recursive: true)
+                ..writeAsStringSync('io.sentry.bundle-ids=abc');
+
+              final commandLog =
+                  await runWith(version, 'upload_jvm_sources: true');
+
+              expect(jvmCommands(commandLog), isEmpty);
+            });
+          });
         });
 
         test('takes cli-path from binPath arg', () async {
@@ -743,6 +910,9 @@ class MockProcessManager implements ProcessManager {
   /// Started commands containing this exit with code 1.
   String? failCommandsContaining;
 
+  /// Called with each command started, before its result.
+  void Function(String command)? onCommand;
+
   @override
   bool canRun(executable, {String? workingDirectory}) => true;
 
@@ -784,6 +954,7 @@ class MockProcessManager implements ProcessManager {
     commandLog.add(command.join(' '));
     commandEnvironmentLog.add(
         environment == null ? null : Map<String, String>.from(environment));
+    onCommand?.call(command.join(' '));
     final fail = failCommandsContaining != null &&
         command.join(' ').contains(failCommandsContaining!);
     return Future.value(MockProcess(fail ? 1 : 0));

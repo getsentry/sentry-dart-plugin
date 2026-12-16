@@ -58,6 +58,20 @@ Future<String?> readProguardMapId(FileSystem fs, String path) async {
 String proguardUuidFromMapId(String mapId) =>
     _formatUuid(_uuid3(mapId.toLowerCase()));
 
+/// Prefix of the name the JVM source bundle ID is derived from, so it never
+/// equals the ProGuard UUID of the same map ID.
+const _jvmSourceBundleIdPrefix = 'sentry-jvm-source-bundle:';
+
+/// The debug ID the Java/Kotlin source bundle of an R8 build is uploaded
+/// under: `UUID.nameUUIDFromBytes("sentry-jvm-source-bundle:<mapId>")`.
+///
+/// The SDK derives the same ID from the `pg-map-id` it reads at runtime and
+/// reports it as a `jvm` debug image, so this must not change. It differs from
+/// [proguardUuidFromMapId] on purpose: a mapping and a source bundle are
+/// separate debug files on the server.
+String jvmSourceBundleIdFromMapId(String mapId) =>
+    _formatUuid(_uuid3('$_jvmSourceBundleIdPrefix${mapId.toLowerCase()}'));
+
 Uint8List _uuid3(String name) {
   final bytes = Uint8List.fromList(md5.convert(utf8.encode(name)).bytes);
   bytes[6] = (bytes[6] & 0x0f) | 0x30; // version 3

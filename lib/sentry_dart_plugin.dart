@@ -8,6 +8,7 @@ import 'package:glob/glob.dart';
 import 'package:process/process.dart';
 
 import 'src/configuration.dart';
+import 'src/proguard/jvm_sources.dart';
 import 'src/proguard/proguard_mapping.dart';
 import 'src/utils/flutter_debug_files.dart';
 import 'src/symbol_maps/dart_symbol_map.dart';
@@ -64,6 +65,10 @@ class SentryDartPlugin {
         await _executeCliForProguardMapping();
       } else {
         Log.current.info('ProGuard mapping uploads disabled.');
+      }
+
+      if (_configuration.uploadJvmSources) {
+        await _executeCliForJvmSources();
       }
 
       await _executeNewRelease(release);
@@ -296,6 +301,111 @@ class SentryDartPlugin {
       Log.current.error(
           '${e.message}\nContinuing release without this ProGuard mapping.');
       return false;
+    }
+  }
+
+  /// Uploads the Java/Kotlin sources of the Android app as source bundles,
+  /// one per R8 map ID, under [jvmSourceBundleIdFromMapId]. The SDK derives
+  /// the same ID from the map ID in the app's DEX and reports it as a `jvm`
+  /// debug image, so nothing is embedded into the app.
+  Future<void> _executeCliForJvmSources() async {
+    // A side task like the mapping upload: never stops the release.
+    try {
+      await _uploadJvmSources();
+    } on Exception catch (e) {
+      Log.current.warn('JVM sources skipped: $e');
+    }
+  }
+
+  Future<void> _uploadJvmSources() async {
+    final fs = injector.get<FileSystem>();
+    if ((_configuration.proguardUuid?.trim() ?? '').isNotEmpty) {
+      // The SDK only derives IDs from the R8 map ID when no ProGuard UUID is
+      // set, so a bundle under a derived ID would never be reported.
+      Log.current.info("JVM sources skipped: 'proguard_uuid' is set.");
+      return;
+    }
+    if (await hasSagpSourceBundle(fs, _configuration)) {
+      Log.current.info('JVM sources skipped: the Sentry Android Gradle Plugin '
+          'already bundles them.');
+      return;
+    }
+
+    final mapIds = <String>{};
+    for (final mapping
+        in await findProguardMappings(fs: fs, config: _configuration)) {
+      try {
+        final mapId = await readProguardMapId(fs, mapping);
+        if (mapId != null) mapIds.add(mapId);
+      } on Exception catch (e) {
+        Log.current.debug('Skipping $mapping for JVM sources: $e');
+      }
+    }
+    if (mapIds.isEmpty) {
+      Log.current.info('JVM sources skipped: no R8 mapping with a map ID '
+          'found. Is minification enabled for this build?');
+      return;
+    }
+
+    final roots = await findJvmSourceRoots(fs: fs, config: _configuration);
+    if (roots.isEmpty) {
+      Log.current.info('JVM sources skipped: no Java/Kotlin source folder '
+          "found. Set 'jvm_source_paths' to the folders to upload.");
+      return;
+    }
+
+    final tempDir =
+        await fs.systemTempDirectory.createTemp('sentry_jvm_sources');
+    try {
+      final staged = fs.directory(fs.path.join(tempDir.path, 'sources'));
+      await staged.create();
+      final fileCount = await stageJvmSources(fs, roots, staged);
+      if (fileCount == 0) {
+        Log.current
+            .info('JVM sources skipped: no files in ${roots.join(', ')}.');
+        return;
+      }
+      Log.current
+          .debug('JVM sources: $fileCount files from ${roots.join(', ')}.');
+
+      final bundles = fs.directory(fs.path.join(tempDir.path, 'bundles'));
+      await bundles.create();
+      // The bundle ID is inside the bundle, so each map ID gets its own.
+      for (final mapId in mapIds) {
+        final bundleId = jvmSourceBundleIdFromMapId(mapId);
+        await _executeAndLog('JVM source bundle $bundleId', [
+          ..._configuration.baseArgs(),
+          'debug-files',
+          'bundle-jvm',
+          ..._configuration.orgProjectArgs(),
+          '--output',
+          bundles.path,
+          '--debug-id',
+          bundleId,
+          staged.path,
+        ]);
+      }
+
+      final params = [
+        ..._configuration.baseArgs(),
+        'debug-files',
+        'upload',
+        ..._configuration.orgProjectArgs(),
+        '--type',
+        'jvm',
+      ];
+      _addWait(params);
+      params.add(bundles.path);
+      final outcome = await _executeAndLog('JVM source bundle upload', params);
+      Log.current.result('JVM sources (${mapIds.length} '
+          '${mapIds.length == 1 ? 'bundle' : 'bundles'}): '
+          '${outcome.description}.');
+    } on ExitError catch (e) {
+      Log.current.failedUploads++;
+      Log.current
+          .error('${e.message}\nContinuing release without JVM sources.');
+    } finally {
+      await tempDir.delete(recursive: true);
     }
   }
 
