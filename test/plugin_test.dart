@@ -12,6 +12,7 @@ import 'package:test/test.dart';
 
 import 'utils/config_file_type.dart';
 import 'utils/config_formatter.dart';
+import 'utils/build_output_fixtures.dart';
 import 'utils/config_writer.dart';
 
 void main() {
@@ -729,6 +730,81 @@ void main() {
                   contains(
                       '$cli $commonArgs debug-files upload $orgAndProject $dir'));
             }
+          });
+        });
+
+        group('release from build outputs', () {
+          late BuildOutputFixtures outputs;
+          const pubspecVersion = '1.2.0+42';
+          const pubspecRelease = '$name@$pubspecVersion';
+
+          List<String> releaseCommands(String release) => [
+                '$cli $commonArgs debug-files upload $orgAndProject $buildDir/app/outputs',
+                '$cli $commonArgs releases $orgAndProject new $release',
+                '$cli $commonArgs releases $orgAndProject set-commits $release --auto',
+                '$cli $commonArgs releases $orgAndProject finalize $release',
+              ];
+
+          setUp(() {
+            outputs = BuildOutputFixtures(fs);
+          });
+
+          test('is used for every release command', () async {
+            // flutter build appbundle --build-name=2.0.0 --build-number=56
+            outputs.appBundle(
+                manifest:
+                    bundleManifest(versionName: '2.0.0', versionCode: 56));
+            final commandLog = await runWith(pubspecVersion, '');
+            expect(commandLog, releaseCommands('com.example.shop@2.0.0+56'));
+          });
+
+          test('does not replace a configured release', () async {
+            outputs.appBundle(manifest: bundleManifest());
+            final commandLog =
+                await runWith(pubspecVersion, 'release: custom@1.0.0');
+            expect(commandLog, releaseCommands('custom@1.0.0'));
+          });
+
+          test('keeps the previous release name with a configured name',
+              () async {
+            outputs.appBundle(manifest: bundleManifest());
+            final commandLog = await runWith(pubspecVersion, 'name: $name');
+            expect(commandLog, releaseCommands(pubspecRelease));
+          });
+
+          test('keeps the previous release with a configured name and version',
+              () async {
+            outputs.appBundle(
+                manifest:
+                    bundleManifest(versionName: '2.0.0', versionCode: 56));
+            final commandLog = await runWith(
+                pubspecVersion, 'name: $name\nversion: $pubspecVersion');
+            expect(commandLog, releaseCommands(pubspecRelease));
+          });
+
+          test('falls back to the previous release when outputs disagree',
+              () async {
+            outputs.appBundle(manifest: bundleManifest());
+            outputs.appBundle(
+                variant: 'stagingRelease',
+                manifest: bundleManifest(package: 'com.example.shop.staging'));
+            final commandLog = await runWith(pubspecVersion, '');
+            expect(commandLog, releaseCommands(pubspecRelease));
+          });
+
+          test('keeps the previous release for web source maps', () async {
+            outputs.appBundle(manifest: bundleManifest());
+            final commandLog = await runWith(pubspecVersion, '''
+              upload_debug_symbols: false
+              upload_source_maps: true
+            ''');
+            expect(commandLog, [
+              '$cli $commonArgs releases $orgAndProject new $pubspecRelease',
+              '$cli sourcemaps inject build/web/file.js $orgAndProject',
+              '$cli $commonArgs sourcemaps upload --release $pubspecRelease --dist 42 $buildDir/web --ext js --ext map --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../ $orgAndProject',
+              '$cli $commonArgs releases $orgAndProject set-commits $pubspecRelease --auto',
+              '$cli $commonArgs releases $orgAndProject finalize $pubspecRelease'
+            ]);
           });
         });
       });

@@ -36,6 +36,10 @@ jobs:
           - host: ubuntu-latest
             target: apk
           - host: ubuntu-latest
+            target: apk-flavor
+          - host: ubuntu-latest
+            target: apk-split-per-abi
+          - host: ubuntu-latest
             target: appbundle
           - host: windows-latest
             target: windows

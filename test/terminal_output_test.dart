@@ -11,6 +11,7 @@ import 'package:test/test.dart';
 
 import 'dart_symbol_map_uploader_test.dart' as child;
 import 'plugin_test.dart' show MockCLI;
+import 'utils/build_output_fixtures.dart';
 
 void main() {
   const hint =
@@ -92,6 +93,49 @@ sentry:
     expect(output.lines, contains('No new commits to associate.'));
     expect(output.lines, isNot(contains('Commit association completed.')));
     expect(output.lines.last, 'Release finalized: demo@1.0.0');
+  });
+
+  group('release from build outputs', () {
+    const mobile = ['upload_source_maps=false', 'upload_proguard=false'];
+
+    test('uses the release of the build outputs without a warning', () async {
+      BuildOutputFixtures(fs).appBundle(manifest: bundleManifest());
+      expect(await run(level: 'info', options: mobile), 0);
+      expect(output.lines,
+          contains('Sentry release com.example.shop@1.2.0+42 (org/project)'));
+      expect(
+          output.lines,
+          contains('Release detected from '
+              'build/app/outputs/bundle/release/app-release.aab.'));
+      expect(errors.lines, isEmpty);
+      expect(output.lines.last, 'Release finalized: com.example.shop@1.2.0+42');
+    });
+
+    test('warns once and keeps the previous release when outputs disagree',
+        () async {
+      final outputs = BuildOutputFixtures(fs);
+      outputs.appBundle(manifest: bundleManifest());
+      outputs.app(infoPlist: xmlInfoPlist(bundleId: 'com.example.shop.ios'));
+      expect(await run(options: mobile), 0);
+      expect(errors.lines, [
+        'Warning: Release not detected from the Android or iOS build outputs: '
+            'the build outputs report different releases: '
+            'com.example.shop@1.2.0+42 (build/app/outputs/bundle/release/app-release.aab), '
+            'com.example.shop.ios@1.2.0+42 (build/ios/iphoneos/Runner.app). '
+            "Using demo@1.0.0. To change it, set 'release' or SENTRY_RELEASE "
+            'to the release the app reports.'
+      ]);
+      expect(output.lines.first, 'Sentry release demo@1.0.0 (org/project)');
+      expect(output.lines.last, 'Release finalized with 1 warning: demo@1.0.0');
+    });
+
+    test('shows where the release comes from at debug level', () async {
+      BuildOutputFixtures(fs).app();
+      expect(await run(level: 'debug', options: mobile), 0);
+      expect(output.lines,
+          contains('  release = "com.example.shop@1.2.0+42" (build outputs)'));
+      expect(output.lines, contains('  dist = "42" (build outputs)'));
+    });
   });
 
   for (final legacy in [false, true]) {
