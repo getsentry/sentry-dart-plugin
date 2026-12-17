@@ -368,7 +368,15 @@ void main() {
               fs.file(kotlinFile)
                 ..createSync(recursive: true)
                 ..writeAsStringSync('class MainActivity');
+              // Built after the sources were written.
+              writeMapping(mapping, mapId);
             });
+
+            const freeMapping =
+                '$buildDir/app/outputs/mapping/freeRelease/mapping.txt';
+            const freeMapId =
+                'f9245ea8f32c0d479b2e12eac7d01f87792e3464ee8d263e8a365d7651196605';
+            const freeBundleId = 'f702ceeb-7534-3c3d-b3e8-2e73adb06104';
 
             test('is off by default', () async {
               final commandLog = await runWith(version, '');
@@ -434,33 +442,13 @@ void main() {
                     .map((c) => RegExp(r'--debug-id (\S+)').firstMatch(c)![1]!)
                     .toList();
 
-            test('bundles only the newest mapping', () async {
-              writeMapping(mapping, mapId, modified: DateTime(2026, 1, 2));
-              writeMapping(
-                  '$buildDir/app/outputs/mapping/freeRelease/mapping.txt',
-                  'f9245ea8f32c0d479b2e12eac7d01f87792e3464ee8d263e8a365d7651196605',
-                  modified: DateTime(2026, 1, 1));
-
-              final commandLog = await runWith(version, 'upload_sources: true');
-
-              expect(bundleIds(commandLog), [bundleId]);
-              expect(
-                  jvmCommands(commandLog)
-                      .where((c) => c.contains('--type jvm')),
-                  hasLength(1));
-            });
-
-            test('bundles the mapping of the variant packaged last', () async {
+            test('bundles every mapping, the variant built last first',
+                () async {
               // R8 was UP-TO-DATE for release (a Dart-only change), so its
               // mapping is older than freeRelease's, but its APK is newer.
               writeMapping(mapping, mapId, modified: DateTime(2026, 1, 1));
-              writeMapping(
-                  '$buildDir/app/outputs/mapping/freeRelease/mapping.txt',
-                  'f9245ea8f32c0d479b2e12eac7d01f87792e3464ee8d263e8a365d7651196605',
+              writeMapping(freeMapping, freeMapId,
                   modified: DateTime(2026, 1, 2));
-              fs.file('$buildDir/app/outputs/bundle/freeRelease/app.aab')
-                ..createSync(recursive: true)
-                ..setLastModifiedSync(DateTime(2026, 1, 2));
               const apkDir = '$buildDir/app/outputs/apk/release';
               fs.file('$apkDir/output-metadata.json')
                 ..createSync(recursive: true)
@@ -472,50 +460,99 @@ void main() {
 
               final commandLog = await runWith(version, 'upload_sources: true');
 
-              expect(bundleIds(commandLog), [bundleId]);
+              expect(bundleIds(commandLog), [bundleId, freeBundleId]);
+              expect(
+                  jvmCommands(commandLog)
+                      .where((c) => c.contains('--type jvm')),
+                  hasLength(2));
             });
 
-            test('skips when the newest mapping has no map ID', () async {
-              writeMapping(mapping, mapId, modified: DateTime(2026, 1, 1));
-              writeMapping(
-                  '$buildDir/app/outputs/mapping/freeRelease/mapping.txt', null,
-                  modified: DateTime(2026, 1, 2));
+            test('bundles a variant rebuilt with nothing changed', () async {
+              // freeRelease was built, then paidRelease, then freeRelease
+              // again with every Gradle task UP-TO-DATE: nothing tells that
+              // it was built last, so both get their sources.
+              writeMapping(mapping, mapId, modified: DateTime(2026, 1, 2));
+              writeMapping(freeMapping, freeMapId,
+                  modified: DateTime(2026, 1, 1));
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(bundleIds(commandLog), [bundleId, freeBundleId]);
+            });
+
+            test('skips a mapping built before its sources changed', () async {
+              // Android was built, then MainActivity.kt edited and only
+              // another platform built: the sources aren't the mapping's.
+              writeMapping(mapping, mapId, modified: DateTime(1999));
 
               final commandLog = await runWith(version, 'upload_sources: true');
 
               expect(jvmCommands(commandLog), isEmpty);
+              expect(
+                  commandLog,
+                  contains(
+                      '$cli $commonArgs releases $orgAndProject finalize $release'));
+            });
+
+            test('skips only the variant whose sources changed', () async {
+              writeMapping(mapping, mapId, modified: DateTime(2026, 1, 1));
+              writeMapping(freeMapping, freeMapId, modified: DateTime(1999));
+              fs.file('android/app/src/free/kotlin/io/Config.kt')
+                ..createSync(recursive: true)
+                ..setLastModifiedSync(DateTime(2000));
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(bundleIds(commandLog), [bundleId]);
+            });
+
+            test('bundles a map ID once', () async {
+              writeMapping(mapping, mapId, modified: DateTime(2026, 1, 2));
+              writeMapping(freeMapping, mapId, modified: DateTime(2026, 1, 1));
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(bundleIds(commandLog), [bundleId]);
+            });
+
+            test('skips a mapping without a map ID', () async {
+              writeMapping(mapping, mapId, modified: DateTime(2026, 1, 1));
+              writeMapping(freeMapping, null, modified: DateTime(2026, 1, 2));
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(bundleIds(commandLog), [bundleId]);
             });
 
             test('bundles the source sets of the mapping\'s variant', () async {
               writeMapping(mapping, mapId, modified: DateTime(2026, 1, 1));
-              writeMapping(
-                  '$buildDir/app/outputs/mapping/freeRelease/mapping.txt',
-                  'f9245ea8f32c0d479b2e12eac7d01f87792e3464ee8d263e8a365d7651196605',
+              writeMapping(freeMapping, freeMapId,
                   modified: DateTime(2026, 1, 2));
               for (final flavor in ['free', 'paid']) {
                 fs.file('android/app/src/$flavor/kotlin/io/Config.kt')
                   ..createSync(recursive: true)
                   ..writeAsStringSync(flavor);
               }
-              late String config;
+              final configs = <String, String?>{};
               pm.onCommand = (command) {
                 if (command.contains('bundle-jvm')) {
-                  config = fs
-                      .file(
-                          fs.path.join(command.split(' ').last, 'io/Config.kt'))
-                      .readAsStringSync();
+                  final id =
+                      RegExp(r'--debug-id (\S+)').firstMatch(command)![1]!;
+                  final file = fs.file(
+                      fs.path.join(command.split(' ').last, 'io/Config.kt'));
+                  configs[id] =
+                      file.existsSync() ? file.readAsStringSync() : null;
                 }
               };
 
-              final commandLog = await runWith(version, 'upload_sources: true');
+              await runWith(version, 'upload_sources: true');
 
-              expect(bundleIds(commandLog),
-                  ['f702ceeb-7534-3c3d-b3e8-2e73adb06104']);
-              expect(config, 'free');
+              expect(configs, {freeBundleId: 'free', bundleId: null});
             });
 
             test('uses jvm_source_paths', () async {
               fs.file('custom/src/io/Foo.java').createSync(recursive: true);
+              writeMapping(mapping, mapId);
               late String bundled;
               pm.onCommand = (command) {
                 if (command.contains('bundle-jvm')) {
@@ -573,6 +610,20 @@ void main() {
                   '$buildDir/app/intermediates/assets/release/mergeReleaseAssets/sentry-debug-meta.properties')
                 ..createSync(recursive: true)
                 ..writeAsStringSync('io.sentry.bundle-ids=abc');
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(jvmCommands(commandLog), isEmpty);
+            });
+
+            test(
+                'skips when the app reports the ProGuard UUID of the Sentry '
+                'Android Gradle Plugin', () async {
+              // The SDK then never derives an ID from the R8 map ID.
+              fs.file(
+                  '$buildDir/app/intermediates/assets/release/mergeReleaseAssets/sentry-debug-meta.properties')
+                ..createSync(recursive: true)
+                ..writeAsStringSync('io.sentry.ProguardUuids=$uuid');
 
               final commandLog = await runWith(version, 'upload_sources: true');
 

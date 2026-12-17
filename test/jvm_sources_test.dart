@@ -1,4 +1,5 @@
 import 'package:file/file.dart';
+import 'package:file/local.dart';
 import 'package:file/memory.dart';
 import 'package:sentry_dart_plugin/src/configuration.dart';
 import 'package:sentry_dart_plugin/src/proguard/jvm_sources.dart';
@@ -115,17 +116,21 @@ void main() {
     });
   });
 
-  group('findSagpSourceBundle', () {
-    void writeProperties(String path) => fs.file(path)
-      ..createSync(recursive: true)
-      ..writeAsStringSync('io.sentry.bundle-ids=abc');
+  group('findSagpDebugMeta', () {
+    void writeProperties(String path,
+            [String content = 'io.sentry.bundle-ids=abc']) =>
+        fs.file(path)
+          ..createSync(recursive: true)
+          ..writeAsStringSync(content);
 
     test('finds the file in the assets of the variant', () async {
       const path = 'build/app/intermediates/assets/release/mergeReleaseAssets/'
           'sentry-debug-meta.properties';
       writeProperties(path);
 
-      expect(await findSagpSourceBundle(fs, config, variant: 'release'), path);
+      final meta = await findSagpDebugMeta(fs, config, variant: 'release');
+      expect(meta?.path, path);
+      expect(meta?.bundlesSources, isTrue);
     });
 
     test('finds the file in the merged assets of older AGP', () async {
@@ -133,31 +138,54 @@ void main() {
           'sentry-debug-meta.properties';
       writeProperties(path);
 
-      expect(await findSagpSourceBundle(fs, config, variant: 'release'), path);
+      expect((await findSagpDebugMeta(fs, config, variant: 'release'))?.path,
+          path);
     });
 
     test("ignores another variant's file", () async {
       writeProperties('build/app/intermediates/assets/debug/mergeDebugAssets/'
           'sentry-debug-meta.properties');
 
-      expect(
-          await findSagpSourceBundle(fs, config, variant: 'release'), isNull);
+      expect(await findSagpDebugMeta(fs, config, variant: 'release'), isNull);
     });
 
-    test('ignores a file without bundle IDs', () async {
+    test('finds a file with a ProGuard UUID', () async {
+      const path = 'build/app/intermediates/assets/release/mergeReleaseAssets/'
+          'sentry-debug-meta.properties';
+      writeProperties(path, 'io.sentry.ProguardUuids=abc');
+
+      final meta = await findSagpDebugMeta(fs, config, variant: 'release');
+      expect(meta?.path, path);
+      expect(meta?.bundlesSources, isFalse);
+    });
+
+    test('ignores a file with neither bundle IDs nor a ProGuard UUID',
+        () async {
+      writeProperties(
+          'build/app/intermediates/assets/release/mergeReleaseAssets/'
+              'sentry-debug-meta.properties',
+          'io.sentry.build-tool=gradle');
+
+      expect(await findSagpDebugMeta(fs, config, variant: 'release'), isNull);
+    });
+
+    test('ignores an unreadable file', () async {
       fs.file('build/app/intermediates/assets/release/mergeReleaseAssets/'
           'sentry-debug-meta.properties')
         ..createSync(recursive: true)
-        ..writeAsStringSync('io.sentry.ProguardUuids=abc');
+        ..writeAsBytesSync([0xff, 0xfe, 0xfd]);
 
-      expect(
-          await findSagpSourceBundle(fs, config, variant: 'release'), isNull);
+      expect(await findSagpDebugMeta(fs, config, variant: 'release'), isNull);
     });
   });
 
-  group('pickBuiltMapping', () {
+  group('dateMappings', () {
     const free = 'build/app/outputs/mapping/freeRelease/mapping.txt';
     const paid = 'build/app/outputs/mapping/paidRelease/mapping.txt';
+
+    void writeMapping(String path, DateTime modified) => fs.file(path)
+      ..createSync(recursive: true)
+      ..setLastModifiedSync(modified);
 
     void writeApk(String variant, String dir, DateTime modified) {
       fs.file('$dir/output-metadata.json')
@@ -169,66 +197,199 @@ void main() {
         ..setLastModifiedSync(modified);
     }
 
-    test('takes the only mapping', () async {
-      expect(await pickBuiltMapping(fs, config, [free]), free);
+    Future<List<String>> order(List<String> mappings) async =>
+        (await dateMappings(fs, config, mappings)).map((m) => m.path).toList();
+
+    setUp(() {
+      writeMapping(free, DateTime(2026, 1, 1));
+      writeMapping(paid, DateTime(2026, 1, 1));
     });
 
-    test('without packages, takes the newest mapping', () async {
-      expect(await pickBuiltMapping(fs, config, [free, paid]), free);
+    test('dates a mapping without a package by its own time', () async {
+      final dated = await dateMappings(fs, config, [free]);
+
+      expect(dated.single.path, free);
+      expect(dated.single.builtAt, DateTime(2026, 1, 1));
     });
 
-    test('takes the variant whose APK is newest', () async {
+    test('without packages, puts the newest mapping first', () async {
+      writeMapping(paid, DateTime(2026, 1, 2));
+
+      expect(await order([free, paid]), [paid, free]);
+    });
+
+    test('puts the variant whose APK is newest first', () async {
       writeApk('freeRelease', 'build/app/outputs/apk/free/release',
-          DateTime(2026, 1, 1));
-      writeApk('paidRelease', 'build/app/outputs/apk/paid/release',
           DateTime(2026, 1, 2));
-      expect(await pickBuiltMapping(fs, config, [free, paid]), paid);
+      writeApk('paidRelease', 'build/app/outputs/apk/paid/release',
+          DateTime(2026, 1, 3));
+
+      final dated = await dateMappings(fs, config, [free, paid]);
+      expect(dated.map((m) => m.path), [paid, free]);
+      expect(dated.map((m) => m.builtAt),
+          [DateTime(2026, 1, 3), DateTime(2026, 1, 2)]);
     });
 
-    test('takes the variant whose AAB is newest', () async {
+    test('puts the variant whose AAB is newest first', () async {
       writeApk('freeRelease', 'build/app/outputs/apk/free/release',
-          DateTime(2026, 1, 1));
+          DateTime(2026, 1, 2));
       fs.file('build/app/outputs/bundle/paidRelease/app-paid-release.aab')
         ..createSync(recursive: true)
-        ..setLastModifiedSync(DateTime(2026, 1, 2));
-      expect(await pickBuiltMapping(fs, config, [free, paid]), paid);
+        ..setLastModifiedSync(DateTime(2026, 1, 3));
+
+      expect(await order([free, paid]), [paid, free]);
     });
 
     test('reads the variant of AGP 4.1 output metadata', () async {
       writeApk('processFreeReleaseResources',
-          'build/app/outputs/apk/free/release', DateTime(2026, 1, 2));
+          'build/app/outputs/apk/free/release', DateTime(2026, 1, 3));
       writeApk('processPaidReleaseResources',
-          'build/app/outputs/apk/paid/release', DateTime(2026, 1, 1));
-      expect(await pickBuiltMapping(fs, config, [paid, free]), free);
+          'build/app/outputs/apk/paid/release', DateTime(2026, 1, 2));
+
+      expect(await order([paid, free]), [free, paid]);
     });
 
-    test('takes a mapping newer than every package', () async {
+    test('dates a mapping newer than its package by the mapping', () async {
       // freeRelease was built last, but its package was moved away.
-      writeApk('paidRelease', 'build/app/outputs/apk/paid/release',
-          DateTime(2026, 1, 1));
-      fs.file(free)
-        ..createSync(recursive: true)
-        ..setLastModifiedSync(DateTime(2026, 1, 2));
-      expect(await pickBuiltMapping(fs, config, [free, paid]), free);
-    });
-
-    test('takes the newest package over an UP-TO-DATE mapping', () async {
-      fs.file(free)
-        ..createSync(recursive: true)
-        ..setLastModifiedSync(DateTime(2026, 1, 1));
-      fs.file(paid)
-        ..createSync(recursive: true)
-        ..setLastModifiedSync(DateTime(2026, 1, 2));
       writeApk('freeRelease', 'build/app/outputs/apk/free/release',
-          DateTime(2026, 1, 3));
-      expect(await pickBuiltMapping(fs, config, [paid, free]), free);
+          DateTime(2025, 1, 1));
+      writeMapping(free, DateTime(2026, 1, 2));
+
+      final dated = await dateMappings(fs, config, [paid, free]);
+      expect(dated.first.path, free);
+      expect(dated.first.builtAt, DateTime(2026, 1, 2));
     });
 
-    test('ignores unreadable output metadata', () async {
+    test('ignores output metadata that is not JSON', () async {
       fs.file('build/app/outputs/apk/paid/release/output-metadata.json')
         ..createSync(recursive: true)
         ..writeAsStringSync('not json');
-      expect(await pickBuiltMapping(fs, config, [free, paid]), free);
+      writeApk('freeRelease', 'build/app/outputs/apk/free/release',
+          DateTime(2026, 1, 2));
+
+      expect(await order([paid, free]), [free, paid]);
+    });
+
+    test('ignores output metadata that cannot be read', () async {
+      fs.file('build/app/outputs/apk/paid/release/output-metadata.json')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync([0xff, 0xfe, 0xfd]);
+      writeApk('freeRelease', 'build/app/outputs/apk/free/release',
+          DateTime(2026, 1, 2));
+
+      expect(await order([paid, free]), [free, paid]);
+    });
+  });
+
+  // The memory file system can't list a folder through a link, nor dates a
+  // folder by its last deletion: these run on the local one.
+  group('on the local file system', () {
+    late Directory temp;
+    late String root;
+
+    setUp(() {
+      fs = const LocalFileSystem();
+      temp = fs.systemTempDirectory.createTempSync('jvm_sources_test');
+      root = fs.path.join(temp.path, 'kotlin');
+      fs.file(fs.path.join(root, 'io', 'Foo.kt')).createSync(recursive: true);
+    });
+
+    tearDown(() => temp.deleteSync(recursive: true));
+
+    String inTemp(String path) => fs.path.join(temp.path, path);
+
+    group('findSourceChangedSince', () {
+      late DateTime built;
+
+      setUp(() {
+        built = DateTime.now().add(const Duration(hours: 1));
+      });
+
+      test('is null when nothing changed after the build', () async {
+        expect(await findSourceChangedSince(fs, [root], built), isNull);
+      });
+
+      test('finds a file changed after the build', () async {
+        final file = fs.file(fs.path.join(root, 'io', 'Foo.kt'))
+          ..setLastModifiedSync(built.add(const Duration(hours: 1)));
+
+        expect(await findSourceChangedSince(fs, [root], built), file.path);
+      });
+
+      test('finds a folder whose file was deleted after the build', () async {
+        final io = fs.directory(fs.path.join(root, 'io'));
+        final bar = fs.file(fs.path.join(io.path, 'Bar.kt'))..createSync();
+        built = io.statSync().modified;
+        // Past the time resolution of every file system.
+        await Future<void>.delayed(const Duration(milliseconds: 2100));
+        bar.deleteSync();
+
+        expect(await findSourceChangedSince(fs, [root], built), io.path);
+      });
+
+      test('follows a link to a folder', () async {
+        final baz = fs.file(inTemp('shared/Baz.kt'))
+          ..createSync(recursive: true)
+          ..setLastModifiedSync(built.add(const Duration(hours: 1)));
+        fs
+            .link(fs.path.join(root, 'io', 'shared'))
+            .createSync(fs.path.dirname(baz.path));
+
+        expect(await findSourceChangedSince(fs, [root], built),
+            fs.path.join(root, 'io', 'shared', 'Baz.kt'));
+      });
+    });
+
+    group('stageJvmSources', () {
+      late Directory target;
+
+      setUp(() {
+        target = fs.directory(inTemp('staged'))..createSync();
+      });
+
+      List<String> staged() => target
+          .listSync(recursive: true)
+          .whereType<File>()
+          .map((f) => fs.path.relative(f.path, from: target.path))
+          .toList()
+        ..sort();
+
+      test('stages files by their path in the root', () async {
+        expect(await stageJvmSources(fs, [root], target), 1);
+        expect(staged(), ['io/Foo.kt']);
+      });
+
+      test('follows links to files and folders', () async {
+        fs.file(inTemp('shared/Bar.kt')).createSync(recursive: true);
+        fs.file(inTemp('other/Baz.kt')).createSync(recursive: true);
+        fs
+            .link(fs.path.join(root, 'io', 'shared'))
+            .createSync(inTemp('shared'));
+        fs
+            .link(fs.path.join(root, 'io', 'Baz.kt'))
+            .createSync(inTemp('other/Baz.kt'));
+
+        expect(await stageJvmSources(fs, [root], target), 3);
+        expect(staged(), ['io/Baz.kt', 'io/Foo.kt', 'io/shared/Bar.kt']);
+      });
+
+      test('lists a folder reached through a link loop once', () async {
+        fs
+            .link(fs.path.join(root, 'io', 'loop'))
+            .createSync(fs.path.join(root, 'io'));
+
+        expect(await stageJvmSources(fs, [root], target), 1);
+        expect(staged(), ['io/Foo.kt']);
+      });
+
+      test('skips a broken link', () async {
+        fs
+            .link(fs.path.join(root, 'io', 'Gone.kt'))
+            .createSync(inTemp('missing.kt'));
+
+        expect(await stageJvmSources(fs, [root], target), 1);
+        expect(staged(), ['io/Foo.kt']);
+      });
     });
   });
 }

@@ -305,10 +305,9 @@ class SentryDartPlugin {
   }
 
   /// Uploads the Java/Kotlin sources of the Android app as a source bundle
-  /// for the R8 map ID of the newest mapping, under
-  /// [jvmSourceBundleIdFromMapId]. The SDK derives the same ID from the map
-  /// ID in the app's DEX and reports it as a `jvm` debug image, so nothing is
-  /// embedded into the app.
+  /// for the R8 map ID of each mapping, under [jvmSourceBundleIdFromMapId].
+  /// The SDK derives the same ID from the map ID in the app's DEX and reports
+  /// it as a `jvm` debug image, so nothing is embedded into the app.
   Future<void> _executeCliForJvmSources() async {
     // A side task like the mapping upload: never stops the release.
     try {
@@ -327,30 +326,62 @@ class SentryDartPlugin {
       return;
     }
 
-    // The sources on disk are those of the last build only, so only its
-    // map ID gets them: a bundle for another mapping (another variant, or
-    // an earlier build) would show today's code for a release that ran
-    // different code, and could replace that release's correct bundle.
     final mappings = await findProguardMappings(fs: fs, config: _configuration);
     if (mappings.isEmpty) {
       Log.current.info('JVM sources skipped: no R8 mapping found. Is '
           'minification enabled for this build?');
       return;
     }
-    final mapping = await pickBuiltMapping(fs, _configuration, mappings);
-    final mapId = await readProguardMapId(fs, mapping);
+    // The build outputs can't tell which variant this run built: a build
+    // with every Gradle task UP-TO-DATE rewrites none of them. So each
+    // mapping gets the sources on disk if they haven't changed since its
+    // variant was built, the variant built last first.
+    final bundled = <String>{};
+    var builtLast = true;
+    for (final mapping in await dateMappings(fs, _configuration, mappings)) {
+      try {
+        await _uploadJvmSourcesFor(fs, mapping, bundled, builtLast: builtLast);
+      } on Exception catch (e) {
+        Log.current.warn('JVM sources (${mapping.path}) skipped: $e');
+      }
+      builtLast = false;
+    }
+  }
+
+  /// Uploads the sources of the variant of [mapping], unless the map ID is
+  /// in [bundled] already. [builtLast]: whether its variant was built last,
+  /// so most likely by this run, which warns rather than informs of a skip.
+  Future<void> _uploadJvmSourcesFor(
+      FileSystem fs, DatedMapping mapping, Set<String> bundled,
+      {required bool builtLast}) async {
+    final path = mapping.path;
+    final mapId = await readProguardMapId(fs, path);
     if (mapId == null) {
-      Log.current.info('JVM sources skipped: $mapping has no R8 map ID.');
+      Log.current.info('JVM sources ($path) skipped: no R8 map ID.');
       return;
     }
-    final variant = variantOfMapping(fs, _configuration, mapping);
+    if (!bundled.add(mapId)) {
+      Log.current.debug('JVM sources ($path) skipped: map ID $mapId is '
+          'bundled already.');
+      return;
+    }
+    final variant = variantOfMapping(fs, _configuration, path);
 
-    final sagpBundle =
-        await findSagpSourceBundle(fs, _configuration, variant: variant);
-    if (sagpBundle != null) {
-      final message = 'JVM sources skipped: the Sentry Android Gradle Plugin '
-          'already bundles them ($sagpBundle). If it no longer does, run '
-          "'flutter clean' and build again.";
+    final sagpMeta =
+        await findSagpDebugMeta(fs, _configuration, variant: variant);
+    if (sagpMeta != null && !sagpMeta.bundlesSources) {
+      // The SDK reports the ProGuard UUID and never derives an ID from the
+      // R8 map ID, so a bundle under such an ID would never be used.
+      Log.current.warn('JVM sources ($path) skipped: the app reports the '
+          'ProGuard UUID of the Sentry Android Gradle Plugin '
+          '(${sagpMeta.path}). Turn on its source context '
+          '(includeSourceContext) to upload the sources.');
+      return;
+    }
+    if (sagpMeta != null) {
+      final message = 'JVM sources ($path) skipped: the Sentry Android '
+          'Gradle Plugin already bundles them (${sagpMeta.path}). If it no '
+          "longer does, run 'flutter clean' and build again.";
       if (variant != null) {
         // AGP rewrites the merged assets of this variant on every build of
         // it, so the file is this build's: the normal case with SAGP.
@@ -366,8 +397,23 @@ class SentryDartPlugin {
     final roots = await findJvmSourceRoots(
         fs: fs, config: _configuration, variant: variant);
     if (roots.isEmpty) {
-      Log.current.info('JVM sources skipped: no Java/Kotlin source folder '
-          "found. Set 'jvm_source_paths' to the folders to upload.");
+      Log.current.info('JVM sources ($path) skipped: no Java/Kotlin source '
+          "folder found. Set 'jvm_source_paths' to the folders to upload.");
+      return;
+    }
+
+    // A bundle of sources changed since the build would show code the
+    // release never ran, and could replace its correct bundle.
+    final changed = await findSourceChangedSince(fs, roots, mapping.builtAt);
+    if (changed != null) {
+      final message = 'JVM sources ($path) skipped: $changed changed after '
+          'this Android build (${mapping.builtAt}). Build the app again to '
+          'upload them.';
+      if (builtLast) {
+        Log.current.warn(message);
+      } else {
+        Log.current.info(message);
+      }
       return;
     }
 
@@ -378,12 +424,12 @@ class SentryDartPlugin {
       await staged.create();
       final fileCount = await stageJvmSources(fs, roots, staged);
       if (fileCount == 0) {
-        Log.current
-            .info('JVM sources skipped: no files in ${roots.join(', ')}.');
+        Log.current.info(
+            'JVM sources ($path) skipped: no files in ${roots.join(', ')}.');
         return;
       }
-      Log.current
-          .debug('JVM sources: $fileCount files from ${roots.join(', ')}.');
+      Log.current.debug(
+          'JVM sources ($path): $fileCount files from ${roots.join(', ')}.');
 
       final bundles = fs.directory(fs.path.join(tempDir.path, 'bundles'));
       await bundles.create();
@@ -411,7 +457,7 @@ class SentryDartPlugin {
       _addWait(params);
       params.add(bundles.path);
       final outcome = await _executeAndLog('JVM source bundle upload', params);
-      Log.current.result('JVM sources ($mapping): ${outcome.description}.');
+      Log.current.result('JVM sources ($path): ${outcome.description}.');
     } on ExitError catch (e) {
       Log.current.failedUploads++;
       Log.current

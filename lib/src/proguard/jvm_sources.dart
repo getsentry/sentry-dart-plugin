@@ -24,48 +24,42 @@ String? variantOfMapping(
   return fs.path.basename(variantDir);
 }
 
-/// Picks the mapping of the build that just ran from [mappings] (newest
-/// first, as `findProguardMappings` returns them).
+/// A mapping and the time its variant was last built.
+class DatedMapping {
+  DatedMapping(this.path, this.builtAt);
+
+  final String path;
+  final DateTime builtAt;
+}
+
+/// Dates each of [mappings] by the last build of its variant, the variant
+/// built last first.
 ///
 /// The mtime of `mapping.txt` alone can't tell: R8 leaves it untouched when
-/// minification is UP-TO-DATE, e.g. after a Dart-only change, so another
-/// variant's mapping can look newer. The APK or AAB is packaged again on
-/// every such build. So each variant counts with the newer of its mapping
-/// and its package, and the newest wins: a variant whose package was moved
-/// away still wins with a mapping newer than every other variant's output.
-/// Falls back to [mappings].first when none of them can be dated.
-Future<String> pickBuiltMapping(
+/// minification is UP-TO-DATE, e.g. after a Dart-only change. The APK or AAB
+/// is packaged again on every such build. So each variant counts with the
+/// newer of its mapping and its package. A build with every Gradle task
+/// UP-TO-DATE rewrites neither, so this is when the variant last changed,
+/// which need not be the build that just ran.
+Future<List<DatedMapping>> dateMappings(
     FileSystem fs, Configuration config, List<String> mappings) async {
-  if (mappings.length < 2) {
-    return mappings.first;
-  }
   final packaged = await _packagedTimesByVariant(fs, config);
-  String? picked;
-  DateTime? pickedTime;
+  final dated = <DatedMapping>[];
   for (final mapping in mappings) {
-    final file = fs.file(mapping);
-    final times = [
-      packaged[variantOfMapping(fs, config, mapping)],
-      if (await file.exists()) await file.lastModified(),
-    ].whereType<DateTime>();
-    if (times.isEmpty) continue;
-    final time = times.reduce((a, b) => a.isAfter(b) ? a : b);
-    if (pickedTime == null || time.isAfter(pickedTime)) {
-      picked = mapping;
-      pickedTime = time;
+    var time = await fs.file(mapping).lastModified();
+    final packagedTime = packaged[variantOfMapping(fs, config, mapping)];
+    if (packagedTime != null && packagedTime.isAfter(time)) {
+      time = packagedTime;
     }
+    dated.add(DatedMapping(mapping, time));
   }
-  if (picked == null) {
-    picked = mappings.first;
-    Log.current.debug('JVM sources: no mapping or package could be dated, '
-        'taking $picked.');
-  } else {
-    Log.current.debug('JVM sources: taking $picked, whose variant was '
-        'built last ($pickedTime).');
-  }
-  final skipped = mappings.where((m) => m != picked);
-  Log.current.debug('JVM sources: skipping ${skipped.join(', ')}.');
-  return picked;
+  // Mappings built at the same time keep their order.
+  final order = {for (var i = 0; i < dated.length; i++) dated[i]: i};
+  dated.sort((a, b) {
+    final byTime = b.builtAt.compareTo(a.builtAt);
+    return byTime != 0 ? byTime : order[a]!.compareTo(order[b]!);
+  });
+  return dated;
 }
 
 /// The time each variant was last packaged: the newest file in
@@ -108,6 +102,9 @@ Future<Map<String, DateTime>> _packagedTimesByVariant(
       try {
         json = jsonDecode(await entity.readAsString());
       } on FormatException {
+        continue;
+      } on FileSystemException catch (e) {
+        Log.current.debug('JVM sources: cannot read ${entity.path}: $e');
         continue;
       }
       final variant =
@@ -243,8 +240,53 @@ Future<List<String>> findJvmSourceRoots({
   return roots;
 }
 
+/// The files and folders under [root], links followed, by their path under
+/// [root]. A folder reached again through a link (a link loop, or two links
+/// to one folder) is listed once. Broken links are left out.
+Future<List<FileSystemEntity>> _listSources(FileSystem fs, String root) async {
+  final listed = <String>{};
+  final found = <FileSystemEntity>[];
+  Future<void> walk(Directory dir) async {
+    if (!listed.add(await dir.resolveSymbolicLinks())) {
+      Log.current.debug('JVM sources: skipping ${dir.path}, a link to a '
+          'folder already listed.');
+      return;
+    }
+    found.add(dir);
+    await for (final entity in dir.list(followLinks: true)) {
+      if (entity is Directory) {
+        await walk(entity);
+      } else if (entity is File) {
+        found.add(entity);
+      } else {
+        Log.current
+            .info('JVM sources: skipping ${entity.path}, a broken link.');
+      }
+    }
+  }
+
+  await walk(fs.directory(root));
+  return found;
+}
+
+/// The first file or folder under [roots] changed after [time], or null.
+///
+/// A folder counts because deleting or renaming a file changes only the
+/// folder it was in.
+Future<String?> findSourceChangedSince(
+    FileSystem fs, List<String> roots, DateTime time) async {
+  for (final root in roots) {
+    for (final entity in await _listSources(fs, root)) {
+      if ((await entity.stat()).modified.isAfter(time)) {
+        return entity.path;
+      }
+    }
+  }
+  return null;
+}
+
 /// Copies the files of every root in [roots] into [target], keeping their
-/// paths relative to their root.
+/// paths relative to their root, links followed.
 ///
 /// `sentry-cli debug-files bundle-jvm` takes a single folder and names each
 /// file by its path in it, which has to be the package path for the server
@@ -258,13 +300,11 @@ Future<int> stageJvmSources(
 ) async {
   var count = 0;
   for (final root in roots) {
-    final rootDir = fs.directory(root);
-    await for (final entity
-        in rootDir.list(recursive: true, followLinks: false)) {
+    for (final entity in await _listSources(fs, root)) {
       if (entity is! File) {
         continue;
       }
-      final relative = fs.path.relative(entity.path, from: rootDir.path);
+      final relative = fs.path.relative(entity.path, from: root);
       final destination = fs.file(fs.path.join(target.path, relative));
       await destination.parent.create(recursive: true);
       await entity.copy(destination.path);
@@ -274,14 +314,27 @@ Future<int> stageJvmSources(
   return count;
 }
 
+/// A `sentry-debug-meta.properties` of the Sentry Android Gradle Plugin
+/// that rules out a source bundle of this plugin.
+class SagpDebugMeta {
+  SagpDebugMeta(this.path, {required this.bundlesSources});
+
+  final String path;
+
+  /// Whether SAGP bundles the sources itself (`io.sentry.bundle-ids`). If
+  /// not, the file has a ProGuard UUID (`io.sentry.ProguardUuids`), which
+  /// the SDK reports in place of an ID derived from the R8 map ID.
+  final bool bundlesSources;
+}
+
 /// The `sentry-debug-meta.properties` of the Sentry Android Gradle Plugin
-/// with `io.sentry.bundle-ids` in the merged assets of [variant], or null.
-/// When there is one, SAGP already bundles the sources of this build and the
-/// SDK reports its bundle IDs.
+/// with `io.sentry.bundle-ids` or `io.sentry.ProguardUuids` in the merged
+/// assets of [variant], or null. Either way, a bundle under the ID derived
+/// from the R8 map ID would never be used.
 ///
 /// Only the assets of [variant] count: a file left by another variant says
 /// nothing about this build. With no [variant], every variant's do.
-Future<String?> findSagpSourceBundle(
+Future<SagpDebugMeta?> findSagpDebugMeta(
   FileSystem fs,
   Configuration config, {
   String? variant,
@@ -298,10 +351,24 @@ Future<String?> findSagpSourceBundle(
       continue;
     }
     await for (final entity in dir.list(recursive: true, followLinks: false)) {
-      if (entity is File &&
-          fs.path.basename(entity.path) == 'sentry-debug-meta.properties' &&
-          (await entity.readAsString()).contains('io.sentry.bundle-ids')) {
-        return entity.path;
+      if (entity is! File ||
+          fs.path.basename(entity.path) != 'sentry-debug-meta.properties') {
+        continue;
+      }
+      final List<String> keys;
+      try {
+        keys = (await entity.readAsLines())
+            .map((line) => line.split('=').first.trim())
+            .toList();
+      } on FileSystemException catch (e) {
+        Log.current.debug('JVM sources: cannot read ${entity.path}: $e');
+        continue;
+      }
+      if (keys.contains('io.sentry.bundle-ids')) {
+        return SagpDebugMeta(entity.path, bundlesSources: true);
+      }
+      if (keys.contains('io.sentry.ProguardUuids')) {
+        return SagpDebugMeta(entity.path, bundlesSources: false);
       }
     }
   }
