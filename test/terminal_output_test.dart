@@ -555,7 +555,7 @@ sentry:
     expect(errors.lines, [
       'Warning: `upload_native_symbols` is removed in v4. '
           'Rename it to `upload_debug_symbols` (same value).',
-      'Warning: ${v4ReleaseNotice(finalizeReleaseUnset: true, commitsUnset: true)}',
+      'Warning: $v4FinalizeRelease',
       'Error: Invalid log_level. Use error, warn, info, debug, or trace.',
     ]);
   });
@@ -767,54 +767,48 @@ sentry:
       expect(await run(level: 'error'), 0);
       expect(errors.lines, [
         warning(v4RenamedKey('upload_native_symbols', 'upload_debug_symbols')),
-        warning(
-            v4ReleaseNotice(finalizeReleaseUnset: true, commitsUnset: true)),
+        warning(v4FinalizeRelease),
       ]);
     });
 
-    const releaseIntro =
-        'Warning: In v4, creating a release, finalizing it and associating '
-        "commits become opt-in, and an explicit `release` (or `SENTRY_RELEASE`) "
-        "is required when they're on. To keep today's behavior, set ";
-    const upgrade = 'and add `create_release: true` when you upgrade.';
-    for (final release in [
-      ['neither key', '', '`finalize_release: true` and `commits: auto` now, '],
-      [
-        'finalize_release: false',
-        '  finalize_release: false\n',
-        '`commits: auto` now, keep the values you already set, '
-      ],
-      [
-        'commits: false',
-        '  commits: false\n',
-        '`finalize_release: true` now, keep the values you already set, '
-      ],
-    ]) {
-      test('release notice names only the missing keys with ${release[0]}',
+    for (final commits in ['', 'auto', 'false']) {
+      test(
+          'warns about implicit finalization with commits ${commits.isEmpty ? 'unset' : commits}',
           () async {
-        fs.file('pubspec.yaml').writeAsStringSync('$base${release[1]}');
+        final config = commits.isEmpty ? base : '$base  commits: $commits\n';
+        fs.file('pubspec.yaml').writeAsStringSync(config);
         expect(await run(), 0);
-        expect(errors.lines, ['$releaseIntro${release[2]}$upgrade']);
+        expect(errors.lines, [
+          'Warning: In v4, the plugin will no longer finalize releases by default. '
+              'Set `finalize_release: true` to keep finalizing releases at build time.',
+        ]);
         expect(output.lines.last, contains('with 1 warning'));
       });
     }
 
-    test('silences the release notice when both keys are set', () async {
-      for (final values in [
-        '  finalize_release: false\n  commits: false\n',
-        explicitRelease,
-      ]) {
-        errors.lines.clear();
-        fs.file('pubspec.yaml').writeAsStringSync('$base$values');
+    for (final value in [true, false]) {
+      test('no notice for explicit finalize_release: $value with commits unset',
+          () async {
+        fs
+            .file('pubspec.yaml')
+            .writeAsStringSync('$base  finalize_release: $value\n');
         expect(await run(), 0);
         expect(errors.lines, isEmpty);
-      }
+      });
+    }
+
+    test('respects finalize_release from sentry.properties', () async {
+      fs.file('pubspec.yaml').writeAsStringSync(base);
+      fs
+          .file('sentry.properties')
+          .writeAsStringSync('finalize_release=false\n');
+      expect(await run(), 0);
+      expect(errors.lines, isEmpty);
     });
 
-    test('silences the release notice when both keys come from --sentry-define',
-        () async {
+    test('respects finalize_release from --sentry-define', () async {
       fs.file('pubspec.yaml').writeAsStringSync(base);
-      expect(await run(options: ['finalize_release=true', 'commits=auto']), 0);
+      expect(await run(options: ['finalize_release=true']), 0);
       expect(errors.lines, isEmpty);
     });
 

@@ -196,13 +196,8 @@ class Configuration {
     if (configValues.logLevel?.toLowerCase() == 'off') {
       Log.current.warnAlways(v4LogLevelOff);
     }
-    // v4 turns these off by default; values set explicitly carry over.
-    final finalizeReleaseUnset = configValues.finalizeRelease == null;
-    final commitsUnset = configValues.commits == null;
-    if (finalizeReleaseUnset || commitsUnset) {
-      Log.current.warnAlways(v4ReleaseNotice(
-          finalizeReleaseUnset: finalizeReleaseUnset,
-          commitsUnset: commitsUnset));
+    if (configValues.finalizeRelease == null) {
+      Log.current.warnAlways(v4FinalizeRelease);
     }
 
     release = configValues.release;
