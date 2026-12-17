@@ -31,9 +31,12 @@ class DartSymbolMapUploader {
   /// Before uploading the map, we additionally fetch the debug id for the
   /// debug file and prepend it to the map. This is necessary because Sentry
   /// will reject maps with equivalent content. We artificially add a marker
-  /// to the map to avoid this. See [_prependDebugIdMarkerToMapFile] for more
-  /// details. When this is improved in Sentry we can remove the marker and
-  /// just upload the map without modifications.
+  /// to the map to avoid this. When this is improved in Sentry we can remove
+  /// the marker and just upload the map without modifications.
+  ///
+  /// The marker is only ever written to a copy of the map in a private
+  /// temporary directory, never to [symbolMapPath] itself. The copy keeps the
+  /// original file name because sentry-cli names the uploaded object after it.
   ///
   /// Throws [ExitError] on the first non-zero CLI exit code.
   static Future<void> addDebugIdMarkerAndUpload({
@@ -51,7 +54,10 @@ class DartSymbolMapUploader {
     final ProcessManager processManager = injector.get<ProcessManager>();
 
     final counts = <CliOutcome, int>{};
-    var canUpdateMarker = true;
+    final List<dynamic>? tail = await _readMapWithoutMarker(symbolMapPath);
+    final Directory? tempDir = tail == null ? null : await _createTempDir();
+    // Cleared after a failed copy write so the rest upload the original.
+    var writeCopies = tempDir != null;
 
     try {
       for (final String debugFilePath in debugFilePaths) {
@@ -62,17 +68,32 @@ class DartSymbolMapUploader {
           debugFilePath: debugFilePath,
         );
         final debugId = lookup.id;
-        // A missing ID clears any marker from the previous pairing.
-        if (canUpdateMarker) {
-          canUpdateMarker =
-              await _updateDebugIdMarkerInMapFile(symbolMapPath, debugId);
-        }
         if (debugId != null) {
           Log.current
               .debug('Resolved debug id "$debugId" for "$debugFilePath".');
         } else {
           Log.current.warn('Could not resolve debug ID for $debugFilePath: '
               '${lookup.reason}. Uploading the obfuscation map without it.');
+        }
+
+        var uploadPath = symbolMapPath;
+        if (writeCopies && tail != null && tempDir != null) {
+          try {
+            // A missing ID uploads the copy without a marker.
+            uploadPath = await _writeMapCopy(
+              tempDir: tempDir,
+              symbolMapPath: symbolMapPath,
+              contents: [
+                if (debugId != null) ...[_debugIdMarker, debugId],
+                ...tail,
+              ],
+            );
+          } catch (e) {
+            Log.current.warn(
+                'Failed to write a copy of the Dart symbol map before upload, '
+                'uploading the original instead: $e');
+            writeCopies = false;
+          }
         }
 
         Log.current.debug(
@@ -83,7 +104,7 @@ class DartSymbolMapUploader {
           'dart-symbol-map',
           'upload',
           ...config.orgProjectArgs(),
-          symbolMapPath,
+          uploadPath,
           debugFilePath,
         ];
 
@@ -94,10 +115,13 @@ class DartSymbolMapUploader {
         counts.update(outcome, (count) => count + 1, ifAbsent: () => 1);
       }
     } finally {
-      // The marker is only an upload-time checksum discriminator. Remove it so
-      // the user-provided obfuscation map is not left modified after the run.
-      if (canUpdateMarker) {
-        await _updateDebugIdMarkerInMapFile(symbolMapPath, null);
+      if (tempDir != null) {
+        try {
+          await tempDir.delete(recursive: true);
+        } catch (e) {
+          Log.current.debug(
+              "Failed to delete temporary Dart symbol map directory '${tempDir.path}': $e");
+        }
       }
       // Report uploads that finished before a failure stopped the loop.
       for (final entry in counts.entries) {
@@ -176,64 +200,58 @@ class DartSymbolMapUploader {
 
   static const _debugIdMarker = 'SENTRY_DEBUG_ID_MARKER';
 
-  /// Reads the Dart symbol map at [mapPath] and updates the leading debug id
-  /// marker. If [debugId] is non-null, the array starts with
-  /// ["SENTRY_DEBUG_ID_MARKER", debugId]. If [debugId] is null, any previous
-  /// marker is removed. Returns false if the input is not a JSON array, so
-  /// subsequent pairings and cleanup skip marker edits on that map.
-  static Future<bool> _updateDebugIdMarkerInMapFile(
-    String mapPath,
-    String? debugId,
-  ) async {
+  /// Reads the Dart symbol map at [mapPath] and returns its entries without a
+  /// leading debug id marker that older plugin versions could leave behind.
+  /// Returns null, after a warning, if the map cannot be read or is not a JSON
+  /// array; the original file is then uploaded unmodified.
+  static Future<List<dynamic>?> _readMapWithoutMarker(String mapPath) async {
     try {
       final File file = File(mapPath);
       if (!await file.exists()) {
-        if (debugId != null) {
-          Log.current.warn(
-              "Cannot modify Dart symbol map: file does not exist at '$mapPath'.");
-        }
-        return true;
+        Log.current.warn(
+            "Cannot modify Dart symbol map: file does not exist at '$mapPath'.");
+        return null;
       }
 
-      final String raw = await file.readAsString();
-      final dynamic decoded = jsonDecode(raw);
+      final dynamic decoded = jsonDecode(await file.readAsString());
       if (decoded is! List) {
         Log.current.warn(
             'Cannot modify Dart symbol map: top-level JSON is not an array.');
-        return false;
+        return null;
       }
 
-      final List<dynamic> original = List<dynamic>.from(decoded);
-
-      // If the file already has the same marker, do nothing to keep it untouched.
-      if (debugId != null &&
-          original.length >= 2 &&
-          original[0] == _debugIdMarker &&
-          original[1] == debugId) {
-        return true;
-      }
-
-      final List<dynamic> tail =
-          original.isNotEmpty && original.first == _debugIdMarker
-              ? original.length > 2
-                  ? original.sublist(2)
-                  : <dynamic>[]
-              : original;
-
-      final List<dynamic> updated = debugId == null
-          ? tail
-          : <dynamic>[
-              _debugIdMarker,
-              debugId,
-              ...tail,
-            ];
-
-      await file.writeAsString(jsonEncode(updated));
+      return decoded.isNotEmpty && decoded.first == _debugIdMarker
+          ? decoded.skip(2).toList()
+          : decoded;
     } catch (e) {
       Log.current.warn('Failed to modify Dart symbol map before upload: $e');
-      return e is! FormatException;
+      return null;
     }
-    return true;
+  }
+
+  /// Creates the private directory that holds the marked map copies. Returns
+  /// null, after a warning, if it cannot be created; the original file is
+  /// then uploaded unmodified.
+  static Future<Directory?> _createTempDir() async {
+    try {
+      return await Directory.systemTemp.createTemp('sentry_dart_symbol_map_');
+    } catch (e) {
+      Log.current.warn('Failed to modify Dart symbol map before upload: $e');
+      return null;
+    }
+  }
+
+  /// Writes [contents] to a file named like [symbolMapPath] in [tempDir] and
+  /// returns its path.
+  static Future<String> _writeMapCopy({
+    required Directory tempDir,
+    required String symbolMapPath,
+    required List<dynamic> contents,
+  }) async {
+    final copy = File(
+        '${tempDir.path}${Platform.pathSeparator}${_basename(symbolMapPath)}');
+    await copy.writeAsString(jsonEncode(contents));
+    return copy.path;
   }
 }
 
