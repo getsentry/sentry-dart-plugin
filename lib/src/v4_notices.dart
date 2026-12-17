@@ -3,8 +3,14 @@
 
 import 'utils/log.dart';
 
-String v4RenamedKey(String key, String replacement) =>
-    '`$key` is removed in v4. Rename it to `$replacement` (same value).';
+/// When [replacementSet], [replacement] already wins over [key], so renaming
+/// [key] would replace the value in effect. Tell users to drop it instead.
+String v4RenamedKey(String key, String replacement,
+        {bool replacementSet = false}) =>
+    replacementSet
+        ? '`$key` is removed in v4. Remove it and keep your `$replacement` '
+            'value, which already takes precedence.'
+        : '`$key` is removed in v4. Rename it to `$replacement` (same value).';
 
 const v4LegacyWebSymbolication =
     '`legacy_web_symbolication` is removed in v4. Remove the key. '

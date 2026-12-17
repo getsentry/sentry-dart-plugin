@@ -682,6 +682,8 @@ sentry:
   upload_source_maps: true
 ''';
     const explicitRelease = '  finalize_release: true\n  commits: auto\n';
+    // For keys that upload_debug_symbols in base would otherwise shadow.
+    final bareBase = base.replaceFirst('  upload_debug_symbols: false\n', '');
 
     String warning(String message) => 'Warning: $message';
 
@@ -699,7 +701,7 @@ sentry:
       test('warns about $key in pubspec.yaml', () async {
         fs
             .file('pubspec.yaml')
-            .writeAsStringSync('$base$explicitRelease  $key: false\n');
+            .writeAsStringSync('$bareBase$explicitRelease  $key: false\n');
         expect(await run(), 0);
         expect(errors.lines, [warning(entry.value)]);
         expect(output.lines.last, contains('with 1 warning'));
@@ -707,9 +709,7 @@ sentry:
 
       test('warns about $key in sentry.properties', () async {
         // pubspec.yaml wins over sentry.properties, so leave the key unset.
-        fs.file('pubspec.yaml').writeAsStringSync(
-            base.replaceFirst('  upload_debug_symbols: false\n', '') +
-                explicitRelease);
+        fs.file('pubspec.yaml').writeAsStringSync('$bareBase$explicitRelease');
         fs.file('sentry.properties').writeAsStringSync('$key=false\n');
         expect(await run(), 0);
         expect(errors.lines, [warning(entry.value)]);
@@ -719,6 +719,44 @@ sentry:
         fs.file('pubspec.yaml').writeAsStringSync('$base$explicitRelease');
         expect(await run(options: ['$key=false']), 0);
         expect(errors.lines, [warning(entry.value)]);
+      });
+    }
+
+    for (final alias in {
+      'upload_native_symbols': 'upload_debug_symbols',
+      'include_native_sources': 'upload_sources',
+    }.entries) {
+      final message =
+          warning(v4RenamedKey(alias.key, alias.value, replacementSet: true));
+
+      test(
+          'tells users to drop ${alias.key} when ${alias.value} is also '
+          'in --sentry-define', () async {
+        fs.file('pubspec.yaml').writeAsStringSync('$base$explicitRelease');
+        expect(await run(options: ['${alias.value}=false']), 0);
+        final commands = [...processes.commandLog];
+        processes.commandLog.clear();
+        expect(
+            await run(options: ['${alias.value}=false', '${alias.key}=true']),
+            0);
+        expect(errors.lines, [message]);
+        expect(processes.commandLog, commands);
+      });
+
+      test(
+          'tells users to drop ${alias.key} when ${alias.value} is also '
+          'in pubspec.yaml', () async {
+        final pubspec = '$bareBase$explicitRelease  ${alias.value}: false\n';
+        fs.file('pubspec.yaml').writeAsStringSync(pubspec);
+        expect(await run(), 0);
+        final commands = [...processes.commandLog];
+        processes.commandLog.clear();
+        fs
+            .file('pubspec.yaml')
+            .writeAsStringSync('$pubspec  ${alias.key}: true\n');
+        expect(await run(), 0);
+        expect(errors.lines, [message]);
+        expect(processes.commandLog, commands);
       });
     }
 
@@ -763,7 +801,7 @@ sentry:
     test('shows every v4 warning at log_level error', () async {
       fs
           .file('pubspec.yaml')
-          .writeAsStringSync('$base  upload_native_symbols: false\n');
+          .writeAsStringSync('$bareBase  upload_native_symbols: false\n');
       expect(await run(level: 'error'), 0);
       expect(errors.lines, [
         warning(v4RenamedKey('upload_native_symbols', 'upload_debug_symbols')),

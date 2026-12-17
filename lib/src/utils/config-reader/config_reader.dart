@@ -86,7 +86,8 @@ extension Config on ConfigReader {
   T? get<T>(
       String name, String? deprecatedName, T? Function(String key) resolve) {
     if (deprecatedName != null && contains(deprecatedName)) {
-      Log.current.warnAlways(v4RenamedKey(deprecatedName, name));
+      Log.current.warnAlways(
+          v4RenamedKey(deprecatedName, name, replacementSet: contains(name)));
     }
     if (contains(name)) {
       return resolve(name);

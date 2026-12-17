@@ -88,7 +88,8 @@ class ConfigurationValues {
       'include_native_sources': 'upload_sources',
     }.entries) {
       if (sentryArguments.containsKey(alias.key)) {
-        Log.current.warnAlways(v4RenamedKey(alias.key, alias.value));
+        Log.current.warnAlways(v4RenamedKey(alias.key, alias.value,
+            replacementSet: sentryArguments.containsKey(alias.value)));
       }
     }
     warnRemovedInV4(sentryArguments.containsKey);
