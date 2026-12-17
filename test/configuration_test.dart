@@ -312,6 +312,21 @@ void main() {
       });
       expect(errors.toString().trim().split('\n'), ['Warning: $v4LogLevelOff']);
     });
+
+    for (final entry in {null: false, '': false, 'symbols': true}.entries) {
+      test(
+          'symbolsPathIsExplicit is ${entry.value} '
+          'for symbols_path ${entry.key == null ? 'unset' : "'${entry.key}'"}',
+          () {
+        final sut = fixture.getSut(
+          argsConfig: ConfigurationValues(symbolsPath: entry.key),
+          fileConfig: ConfigurationValues(),
+          platformEnvConfig: ConfigurationValues(),
+        );
+
+        expect(sut.symbolsPathIsExplicit, entry.value);
+      });
+    }
   });
 }
 

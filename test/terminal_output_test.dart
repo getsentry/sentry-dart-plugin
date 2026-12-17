@@ -192,6 +192,42 @@ sentry:
     expect(processes.commandLog.join(), isNot(contains('dart-symbol-map')));
   });
 
+  test('does not detect a Dart map when upload_debug_symbols is false',
+      () async {
+    fs.file('build/app/obfuscation.map.json')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('["MaterialApp", "ex"]');
+    fs.file('symbols/map.json')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('["Scaffold", "ey"]');
+    expect(await run(level: 'info', options: ['symbols_path=symbols']), 0);
+    expect(errors.lines, isEmpty);
+    expect(output.lines, contains('Debug symbol uploads disabled.'));
+    expect(output.lines.join(), isNot(contains('Auto-detected')));
+    expect(processes.commandLog.join(), isNot(contains('dart-symbol-map')));
+  });
+
+  test('uploads an auto-detected Dart map and logs its path', () async {
+    fs.file('symbols/app.android-arm64.symbols').createSync(recursive: true);
+    fs.file('build/app/obfuscation.map.json')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('["MaterialApp", "ex"]');
+    expect(
+        await run(level: 'info', options: [
+          'upload_debug_symbols=true',
+          'symbols_path=symbols',
+        ]),
+        0);
+    final mapPath = fs.file('build/app/obfuscation.map.json').absolute.path;
+    final symbols = fs.file('symbols/app.android-arm64.symbols').absolute.path;
+    expect(output.lines,
+        contains("Auto-detected Dart obfuscation map at '$mapPath'."));
+    expect(
+        processes.commandLog,
+        contains(allOf(contains('dart-symbol-map upload'),
+            endsWith('$mapPath $symbols'))));
+  });
+
   test('warns about a scripts-only upload even when the CLI gives no warning',
       () async {
     processes.handleStart = (args) async => args.contains('upload')
