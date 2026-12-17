@@ -377,8 +377,7 @@ void main() {
             });
 
             test('bundles the sources under the ID of the R8 map ID', () async {
-              final commandLog =
-                  await runWith(version, 'upload_jvm_sources: true');
+              final commandLog = await runWith(version, 'upload_sources: true');
 
               final commands = jvmCommands(commandLog).toList();
               expect(commands, hasLength(2));
@@ -419,7 +418,7 @@ void main() {
                 }
               };
 
-              await runWith(version, 'upload_jvm_sources: true');
+              await runWith(version, 'upload_sources: true');
 
               expect(staged, ['io/sentry/sample/MainActivity.kt']);
               expect(
@@ -437,8 +436,7 @@ void main() {
               writeMapping(
                   '$buildDir/app/outputs/mapping/copy/mapping.txt', mapId);
 
-              final commandLog =
-                  await runWith(version, 'upload_jvm_sources: true');
+              final commandLog = await runWith(version, 'upload_sources: true');
 
               final bundles = jvmCommands(commandLog)
                   .where((c) => c.contains('bundle-jvm'))
@@ -467,7 +465,7 @@ void main() {
               };
 
               await runWith(version, '''
-                upload_jvm_sources: true
+                upload_sources: true
                 jvm_source_paths: [custom/src]
               ''');
 
@@ -477,8 +475,7 @@ void main() {
             test('a failed upload does not stop the release', () async {
               pm.failCommandsContaining = 'bundle-jvm';
 
-              final commandLog =
-                  await runWith(version, 'upload_jvm_sources: true');
+              final commandLog = await runWith(version, 'upload_sources: true');
 
               expect(
                   commandLog,
@@ -492,7 +489,7 @@ void main() {
             ]) {
               test('skips with config "$config"', () async {
                 final commandLog =
-                    await runWith(version, 'upload_jvm_sources: true\n$config');
+                    await runWith(version, 'upload_sources: true\n$config');
 
                 expect(jvmCommands(commandLog), isEmpty);
               });
@@ -501,8 +498,7 @@ void main() {
             test('skips without sources', () async {
               fs.directory('android').deleteSync(recursive: true);
 
-              final commandLog =
-                  await runWith(version, 'upload_jvm_sources: true');
+              final commandLog = await runWith(version, 'upload_sources: true');
 
               expect(jvmCommands(commandLog), isEmpty);
             });
@@ -514,8 +510,7 @@ void main() {
                 ..createSync(recursive: true)
                 ..writeAsStringSync('io.sentry.bundle-ids=abc');
 
-              final commandLog =
-                  await runWith(version, 'upload_jvm_sources: true');
+              final commandLog = await runWith(version, 'upload_sources: true');
 
               expect(jvmCommands(commandLog), isEmpty);
             });

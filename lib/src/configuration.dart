@@ -30,7 +30,8 @@ class Configuration {
   /// Whether to upload source maps, defaults to false
   late bool uploadSourceMaps;
 
-  /// Whether to upload source code, defaults to false
+  /// Whether to upload source code, defaults to false. Covers native sources
+  /// and, for Android, the Java/Kotlin sources (see [jvmSourcePaths]).
   late bool uploadSources;
 
   /// Wait for processing or not, defaults to false
@@ -97,14 +98,8 @@ class Configuration {
   /// `mapping.txt` found under `<build_path>/app/outputs/mapping/`.
   late String? proguardMappingPath;
 
-  /// Whether to upload the Java/Kotlin sources of the Android app as source
-  /// bundles, for source context on JVM frames. Defaults to false. Each R8
-  /// map ID gets its own bundle, under `jvmSourceBundleIdFromMapId`, which the
-  /// SDK derives from the same map ID at runtime.
-  late bool uploadJvmSources;
-
-  /// The Java/Kotlin source roots to bundle (the folders that contain the
-  /// package folders). Optional. Defaults to every
+  /// The Java/Kotlin source roots to bundle when [uploadSources] is set (the
+  /// folders that contain the package folders). Optional. Defaults to every
   /// `android/app/src/<source set>/{java,kotlin}`.
   late List<String> jvmSourcePaths;
 
@@ -229,7 +224,6 @@ class Configuration {
     uploadProguard = configValues.uploadProguard ?? true;
     proguardUuid = configValues.proguardUuid;
     proguardMappingPath = configValues.proguardMappingPath;
-    uploadJvmSources = configValues.uploadJvmSources ?? false;
     jvmSourcePaths = configValues.jvmSourcePaths ?? [];
 
     project = configValues.project; // or env. var. SENTRY_PROJECT
@@ -325,7 +319,6 @@ class Configuration {
       'web_build_path': _webBuildPath,
       'symbols_path': symbolsFolder,
       'dart_symbol_map_path': dartSymbolMapPath,
-      'upload_jvm_sources': uploadJvmSources,
       'jvm_source_paths': jvmSourcePaths,
       'url_prefix': urlPrefix,
       'wait_for_processing': waitForProcessing,

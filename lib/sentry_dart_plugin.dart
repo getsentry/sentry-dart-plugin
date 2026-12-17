@@ -67,7 +67,7 @@ class SentryDartPlugin {
         Log.current.info('ProGuard mapping uploads disabled.');
       }
 
-      if (_configuration.uploadJvmSources) {
+      if (_configuration.uploadSources) {
         await _executeCliForJvmSources();
       }
 
