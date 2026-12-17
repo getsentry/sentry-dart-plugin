@@ -172,8 +172,10 @@ void main() {
         final errors = StringBuffer();
         final log = Log(output: StringBuffer(), diagnostics: errors);
         var uploads = 0;
+        final uploadedPaths = <String>[];
         pm.handleStart = (args) async {
           if (args.contains('dart-symbol-map')) {
+            uploadedPaths.add(_uploadedMapPath(args));
             return ++uploads == 1
                 ? MockProcess(0)
                 : MockProcess(17, stderrText: 'error: map rejected');
@@ -193,8 +195,226 @@ void main() {
         expect(errors.toString(),
             contains(contents == '{}' ? 'not an array' : 'FormatException'));
         expect(await map.readAsString(), contents);
+        expect(uploadedPaths, [map.path, map.path]);
       });
     }
+
+    test('leaves the original map byte-for-byte unchanged after an upload',
+        () async {
+      final mapFile = await _createTempMapFile(contents: _prettyMap);
+      final originalBytes = await mapFile.readAsBytes();
+      pm.handleStart = _respond(debugIds: {'arm.symbols': 'debug-id-arm'});
+
+      await DartSymbolMapUploader.addDebugIdMarkerAndUpload(
+        config: _minimalConfig(),
+        symbolMapPath: mapFile.path,
+        debugFilePaths: ['arm.symbols'],
+      );
+
+      expect(await mapFile.readAsBytes(), originalBytes);
+    });
+
+    test(
+        'leaves the original map byte-for-byte unchanged after a failed upload',
+        () async {
+      final mapFile = await _createTempMapFile(contents: _prettyMap);
+      final originalBytes = await mapFile.readAsBytes();
+      pm.handleStart = _respond(
+        debugIds: {'arm.symbols': 'debug-id-arm'},
+        uploadExitCode: 1,
+      );
+
+      await expectLater(
+        DartSymbolMapUploader.addDebugIdMarkerAndUpload(
+          config: _minimalConfig(),
+          symbolMapPath: mapFile.path,
+          debugFilePaths: ['arm.symbols'],
+        ),
+        throwsA(isA<ExitError>()),
+      );
+
+      expect(await mapFile.readAsBytes(), originalBytes);
+    });
+
+    test('uploads a temporary copy while the original stays unchanged',
+        () async {
+      final mapFile = await _createTempMapFile(contents: _prettyMap);
+      final originalBytes = await mapFile.readAsBytes();
+      final uploadedPaths = <String>[];
+      final uploadedContents = <String>[];
+      final originalDuringUpload = <List<int>>[];
+      pm.handleStart = _respond(
+        debugIds: {'arm.symbols': 'debug-id-arm'},
+        onUpload: (path) async {
+          uploadedPaths.add(path);
+          uploadedContents.add(await File(path).readAsString());
+          originalDuringUpload.add(await mapFile.readAsBytes());
+        },
+      );
+
+      await DartSymbolMapUploader.addDebugIdMarkerAndUpload(
+        config: _minimalConfig(),
+        symbolMapPath: mapFile.path,
+        debugFilePaths: ['arm.symbols'],
+      );
+
+      expect(uploadedPaths, hasLength(1));
+      expect(uploadedPaths.single, isNot(mapFile.path));
+      // sentry-cli names the uploaded object after the file.
+      expect(_basename(uploadedPaths.single), _basename(mapFile.path));
+      expect(uploadedContents, [_mapWithDebugId('debug-id-arm')]);
+      expect(originalDuringUpload, [originalBytes]);
+    });
+
+    test('gives each upload a copy marked with its own debug ID', () async {
+      final mapFile = await _createTempMapFile();
+      final uploadedPaths = <String>[];
+      final uploadedContents = <String>[];
+      pm.handleStart = _respond(
+        debugIds: {
+          'arm.symbols': 'debug-id-arm',
+          'arm64.symbols': 'debug-id-arm64',
+        },
+        onUpload: (path) async {
+          uploadedPaths.add(path);
+          uploadedContents.add(await File(path).readAsString());
+        },
+      );
+
+      await DartSymbolMapUploader.addDebugIdMarkerAndUpload(
+        config: _minimalConfig(),
+        symbolMapPath: mapFile.path,
+        debugFilePaths: ['arm.symbols', 'arm64.symbols'],
+      );
+
+      expect(uploadedPaths, everyElement(isNot(mapFile.path)));
+      expect(uploadedContents, [
+        _mapWithDebugId('debug-id-arm'),
+        _mapWithDebugId('debug-id-arm64'),
+      ]);
+    });
+
+    test('skips the upload when a later debug ID lookup fails', () async {
+      final mapFile = await _createTempMapFile();
+      final originalBytes = await mapFile.readAsBytes();
+      final uploadedPaths = <String>[];
+      final uploadedContents = <String>[];
+      pm.handleStart = _respond(
+        debugIds: {'arm.symbols': 'debug-id-arm'},
+        onUpload: (path) async {
+          uploadedPaths.add(path);
+          uploadedContents.add(await File(path).readAsString());
+        },
+      );
+
+      await DartSymbolMapUploader.addDebugIdMarkerAndUpload(
+        config: _minimalConfig(),
+        symbolMapPath: mapFile.path,
+        debugFilePaths: ['arm.symbols', 'missing.symbols'],
+      );
+
+      expect(uploadedPaths, everyElement(isNot(mapFile.path)));
+      expect(uploadedContents, [_mapWithDebugId('debug-id-arm')]);
+      expect(await mapFile.readAsBytes(), originalBytes);
+    });
+
+    test('replaces a marker left by an older version only in the copies',
+        () async {
+      const staleMap = '[\n  "SENTRY_DEBUG_ID_MARKER",\n  "old-id",\n'
+          '  "symbol",\n  "name"\n]\n';
+      final mapFile = await _createTempMapFile(contents: staleMap);
+      final uploadedContents = <String>[];
+      pm.handleStart = _respond(
+        debugIds: {'arm.symbols': 'debug-id-arm'},
+        onUpload: (path) async =>
+            uploadedContents.add(await File(path).readAsString()),
+      );
+
+      await DartSymbolMapUploader.addDebugIdMarkerAndUpload(
+        config: _minimalConfig(),
+        symbolMapPath: mapFile.path,
+        debugFilePaths: ['arm.symbols'],
+      );
+
+      expect(uploadedContents, [_mapWithDebugId('debug-id-arm')]);
+      expect(await mapFile.readAsString(), staleMap);
+    });
+
+    for (final uploadExitCode in [0, 1]) {
+      test(
+          'deletes the temporary directory after an upload exiting '
+          '$uploadExitCode', () async {
+        final mapFile = await _createTempMapFile();
+        final uploadedPaths = <String>[];
+        pm.handleStart = _respond(
+          debugIds: {'arm.symbols': 'debug-id-arm'},
+          uploadExitCode: uploadExitCode,
+          onUpload: (path) async => uploadedPaths.add(path),
+        );
+
+        final upload = DartSymbolMapUploader.addDebugIdMarkerAndUpload(
+          config: _minimalConfig(),
+          symbolMapPath: mapFile.path,
+          debugFilePaths: ['arm.symbols'],
+        );
+        if (uploadExitCode == 0) {
+          await upload;
+        } else {
+          await expectLater(upload, throwsA(isA<ExitError>()));
+        }
+
+        expect(uploadedPaths, hasLength(1));
+        expect(await File(uploadedPaths.single).parent.exists(), isFalse);
+      });
+    }
+
+    test(
+        'uploads the original path with one warning when a copy cannot be '
+        'written', () async {
+      final mapFile = await _createTempMapFile(contents: _prettyMap);
+      final originalBytes = await mapFile.readAsBytes();
+      // The uploader creates its directory in this test's own system temp,
+      // so the test can remove it without touching other uploads.
+      final systemTemp = await Directory.systemTemp.createTemp(
+        'sentry-dart-symbol-map-test-system-temp-',
+      );
+      addTearDown(() => systemTemp.delete(recursive: true));
+      final errors = StringBuffer();
+      final log = Log(output: StringBuffer(), diagnostics: errors);
+      final uploadedPaths = <String>[];
+      final deletedDirs = <String>[];
+      final respond = _respond(
+        debugIds: {
+          'arm.symbols': 'debug-id-arm',
+          'arm64.symbols': 'debug-id-arm64',
+        },
+        onUpload: (path) async => uploadedPaths.add(path),
+      );
+      pm.handleStart = (command) async {
+        // Removing the temp directory after it was created makes every copy
+        // write fail, like a temp volume that filled up.
+        await for (final entity in systemTemp.list()) {
+          deletedDirs.add(entity.path);
+          await entity.delete(recursive: true);
+        }
+        return respond(command);
+      };
+
+      await IOOverrides.runZoned(
+        () => log.run(() => DartSymbolMapUploader.addDebugIdMarkerAndUpload(
+              config: _minimalConfig(),
+              symbolMapPath: mapFile.path,
+              debugFilePaths: ['arm.symbols', 'arm64.symbols'],
+            )),
+        getSystemTempDirectory: () => systemTemp,
+      );
+
+      expect(deletedDirs, hasLength(1));
+      expect(uploadedPaths, [mapFile.path, mapFile.path]);
+      expect(log.warnings, 1);
+      expect(errors.toString(), contains('Failed to write'));
+      expect(await mapFile.readAsBytes(), originalBytes);
+    });
 
     test('propagates non-zero exit codes via ExitError', () async {
       // First debug-id check succeeds, then the first upload fails.
@@ -230,7 +450,7 @@ Configuration _minimalConfig() => Configuration()
   ..authToken = null
   ..logLevel = null;
 
-Future<File> _createTempMapFile() async {
+Future<File> _createTempMapFile({String? contents}) async {
   final tempDir = await Directory.systemTemp.createTemp(
     'sentry-dart-symbol-map-test-',
   );
@@ -243,11 +463,40 @@ Future<File> _createTempMapFile() async {
   final mapFile = File(
     '${tempDir.path}${Platform.pathSeparator}obfuscation_map.json',
   );
-  await mapFile.writeAsString(jsonEncode(<String>['symbol', 'name']));
+  await mapFile
+      .writeAsString(contents ?? jsonEncode(<String>['symbol', 'name']));
   return mapFile;
 }
 
 const _debugId = '29267f0e-9516-7c5b-7f53-a9d491e125f2';
+
+/// A pretty-printed map with a trailing newline, which `jsonEncode` would not
+/// reproduce if the file were rewritten.
+const _prettyMap = '[\n  "symbol",\n  "name"\n]\n';
+
+String _uploadedMapPath(List<Object> command) => command.last.toString();
+
+String _basename(String path) => path.split(Platform.pathSeparator).last;
+
+/// Answers debug ID checks from [debugIds] (exit 1 for unknown files) and
+/// map uploads with [uploadExitCode], calling [onUpload] with the map path
+/// while the upload runs.
+Future<Process> Function(List<Object> command) _respond({
+  required Map<String, String> debugIds,
+  int uploadExitCode = 0,
+  Future<void> Function(String mapPath)? onUpload,
+}) =>
+    (command) async {
+      if (command.contains('dart-symbol-map')) {
+        await onUpload?.call(_uploadedMapPath(command));
+        return MockProcess(uploadExitCode,
+            stderrText: uploadExitCode == 0 ? '' : 'error: map rejected');
+      }
+      final debugId = debugIds[command.last.toString()];
+      return debugId == null
+          ? MockProcess(1, stderrText: 'error: not a debug file')
+          : MockProcess(0, stdoutText: _debugCheckJson(debugId));
+    };
 
 String _debugCheckJson(String debugId) => jsonEncode(<String, Object>{
       'objects': <Map<String, String>>[
