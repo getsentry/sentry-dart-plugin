@@ -1,6 +1,10 @@
 // https://stackoverflow.com/a/73564526
 import 'package:sentry_dart_plugin/src/utils/config-reader/config_reader.dart';
 
+import 'cli_arguments.dart';
+import 'config_keys.dart';
+import 'utils/log.dart';
+
 import 'configuration_log.dart';
 
 class ConfigurationValues {
@@ -69,44 +73,43 @@ class ConfigurationValues {
     this.ignoreWebSourcePaths,
   });
 
-  factory ConfigurationValues.fromArguments(List<String> arguments) {
-    Map<String, String> sentryArguments = {};
-    for (final arg in arguments) {
-      final components = arg.split("=");
-      if (components.length < 3) {
-        continue;
+  factory ConfigurationValues.fromArguments(List<String> arguments) =>
+      ConfigurationValues.fromDefines(CliArguments.parse(arguments).defines);
+
+  /// Throws [ExitError] with code 2 when a true/false setting gets another
+  /// value, and warns about keys the plugin doesn't read.
+  factory ConfigurationValues.fromDefines(Map<String, String> sentryArguments) {
+    for (final key in sentryArguments.keys) {
+      if (!isKnownConfigKey(key)) {
+        Log.current.warn("Ignoring unknown --sentry-define key '$key'."
+            '${didYouMean(key)}');
       }
-      if (components[0] != "--sentry-define") {
-        continue;
-      }
-      sentryArguments[components[1]] = components.sublist(2).join('=');
     }
-    boolFromString(String? value) {
-      return value == "true"
-          ? true
-          : value == "false"
-              ? false
-              : null;
+    bool? boolFromString(String key) {
+      final value = sentryArguments[key];
+      if (value == null || value.isEmpty) return null;
+      if (value == 'true') return true;
+      if (value == 'false') return false;
+      throw ExitError(
+          2,
+          "Invalid argument '--sentry-define=$key=$value'. "
+          '$key must be true or false.');
     }
 
     return ConfigurationValues(
       version: sentryArguments['version'],
       name: sentryArguments['name'],
-      uploadDebugSymbols: boolFromString(
-        sentryArguments['upload_debug_symbols'] ??
-            sentryArguments['upload_native_symbols'],
-      ),
-      uploadSourceMaps: boolFromString(sentryArguments['upload_source_maps']),
-      uploadSources: boolFromString(
-        sentryArguments['upload_sources'] ??
-            sentryArguments['include_native_sources'],
-      ),
+      uploadDebugSymbols: boolFromString('upload_debug_symbols') ??
+          boolFromString('upload_native_symbols'),
+      uploadSourceMaps: boolFromString('upload_source_maps'),
+      uploadSources: boolFromString('upload_sources') ??
+          boolFromString('include_native_sources'),
       project: sentryArguments['project'],
       org: sentryArguments['org'],
       authToken: sentryArguments['auth_token'],
       url: sentryArguments['url'],
       urlPrefix: sentryArguments['url_prefix'],
-      waitForProcessing: boolFromString(sentryArguments['wait_for_processing']),
+      waitForProcessing: boolFromString('wait_for_processing'),
       logLevel: sentryArguments['log_level'],
       release: sentryArguments['release'],
       dist: sentryArguments['dist'],
@@ -114,19 +117,17 @@ class ConfigurationValues {
       webBuildPath: sentryArguments['web_build_path'],
       symbolsPath: sentryArguments['symbols_path'],
       dartSymbolMapPath: sentryArguments['dart_symbol_map_path'],
-      uploadProguard: boolFromString(sentryArguments['upload_proguard']),
+      uploadProguard: boolFromString('upload_proguard'),
       proguardUuid: sentryArguments['proguard_uuid'],
       proguardMappingPath: sentryArguments['proguard_mapping_path'],
       commits: sentryArguments['commits'],
-      ignoreMissing: boolFromString(sentryArguments['ignore_missing']),
-      finalizeRelease: boolFromString(sentryArguments['finalize_release']),
+      ignoreMissing: boolFromString('ignore_missing'),
+      finalizeRelease: boolFromString('finalize_release'),
       binDir: sentryArguments['bin_dir'],
       binPath: sentryArguments['bin_path'],
       sentryCliCdnUrl: sentryArguments['sentry_cli_cdn_url'],
       sentryCliVersion: sentryArguments['sentry_cli_version'],
-      legacyWebSymbolication: boolFromString(
-        sentryArguments['legacy_web_symbolication'],
-      ),
+      legacyWebSymbolication: boolFromString('legacy_web_symbolication'),
       ignoreWebSourcePaths: sentryArguments['ignore_web_source_paths']
           ?.split(',')
           .map((e) => e.trim())

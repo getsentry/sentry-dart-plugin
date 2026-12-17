@@ -10,6 +10,14 @@ A Dart Build Plugin that uploads debug symbols for Android, iOS/macOS and source
 
 Please refer to [Sentry Dart Plugin's documentation page](https://docs.sentry.io/platforms/dart/guides/flutter/debug-symbols/).
 
+## Command-line options
+
+Run `dart run sentry_dart_plugin --help` to list the options and configuration keys, or `--version` to print the plugin version. Neither needs a configured project or network access.
+
+Set any configuration key on the command line with `--sentry-define=<key>=<value>`, for example `--sentry-define=upload_source_maps=true`. Command-line values override the `sentry:` block in `pubspec.yaml` and `sentry.properties`.
+
+The plugin exits with code 2, before reading any configuration, for an unknown argument, a define without `=<value>`, or a `true`/`false` setting with another value. Unknown keys in `--sentry-define`, the `sentry:` block, or `sentry.properties` produce a warning with the closest known key, and the run continues. Dotted keys in `sentry.properties`, such as `defaults.org`, belong to sentry-cli and are not checked.
+
 ## Terminal output
 
 By default the plugin prints the release, artifact upload outcomes, and final release status to stdout. Upload summaries distinguish newly uploaded files from files already on the server when sentry-cli provides that detail. Warnings and failures go to stderr. Redirected output uses plain lines, so the same messages work in CI.
