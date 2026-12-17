@@ -80,6 +80,10 @@ class Configuration {
   /// The directory passed to `--split-debug-info`, defaults to '.'
   late String symbolsFolder;
 
+  /// Whether `symbols_path` was set, rather than left at
+  /// [defaultSymbolsFolder].
+  bool symbolsPathIsExplicit = false;
+
   /// Explicit path to the Dart obfuscation map file. Optional.
   late String? dartSymbolMapPath;
 
@@ -217,9 +221,8 @@ class Configuration {
     if (symbolsPath?.isEmpty == true) {
       diagnostics?.selected('symbols_path', 'default');
     }
-    symbolsFolder = symbolsPath == null || symbolsPath.isEmpty
-        ? defaultSymbolsFolder
-        : symbolsPath;
+    symbolsPathIsExplicit = symbolsPath != null && symbolsPath.isNotEmpty;
+    symbolsFolder = symbolsPathIsExplicit ? symbolsPath! : defaultSymbolsFolder;
     dartSymbolMapPath = configValues.dartSymbolMapPath;
     uploadProguard = configValues.uploadProguard ?? true;
     proguardUuid = configValues.proguardUuid;
