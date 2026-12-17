@@ -12,6 +12,7 @@ import 'configuration_log.dart';
 import 'utils/config-reader/config_reader.dart';
 import 'utils/injector.dart';
 import 'utils/log.dart';
+import 'v4_notices.dart';
 
 class Configuration {
   static const String defaultSymbolsFolder = '.';
@@ -192,6 +193,13 @@ class Configuration {
       diagnostics?.override('version', argsConfig.version!, '--sentry-define',
           pubspec['version'], 'pubspec.yaml');
     }
+    if (configValues.logLevel?.toLowerCase() == 'off') {
+      Log.current.warnAlways(v4LogLevelOff);
+    }
+    if (configValues.finalizeRelease == null) {
+      Log.current.warnAlways(v4FinalizeRelease);
+    }
+
     release = configValues.release;
     dist = configValues.dist;
     version = configValues.version ?? pubspec['version'].toString();
