@@ -428,26 +428,90 @@ void main() {
                   isEmpty);
             });
 
-            test('bundles once per distinct map ID', () async {
-              const free =
-                  '$buildDir/app/outputs/mapping/freeRelease/mapping.txt';
-              writeMapping(free,
-                  'f9245ea8f32c0d479b2e12eac7d01f87792e3464ee8d263e8a365d7651196605');
+            List<String> bundleIds(Iterable<String> commandLog) =>
+                jvmCommands(commandLog)
+                    .where((c) => c.contains('bundle-jvm'))
+                    .map((c) => RegExp(r'--debug-id (\S+)').firstMatch(c)![1]!)
+                    .toList();
+
+            test('bundles only the newest mapping', () async {
+              writeMapping(mapping, mapId, modified: DateTime(2026, 1, 2));
               writeMapping(
-                  '$buildDir/app/outputs/mapping/copy/mapping.txt', mapId);
+                  '$buildDir/app/outputs/mapping/freeRelease/mapping.txt',
+                  'f9245ea8f32c0d479b2e12eac7d01f87792e3464ee8d263e8a365d7651196605',
+                  modified: DateTime(2026, 1, 1));
 
               final commandLog = await runWith(version, 'upload_sources: true');
 
-              final bundles = jvmCommands(commandLog)
-                  .where((c) => c.contains('bundle-jvm'))
-                  .map((c) => RegExp(r'--debug-id (\S+)').firstMatch(c)![1])
-                  .toSet();
-              expect(
-                  bundles, {bundleId, 'f702ceeb-7534-3c3d-b3e8-2e73adb06104'});
+              expect(bundleIds(commandLog), [bundleId]);
               expect(
                   jvmCommands(commandLog)
                       .where((c) => c.contains('--type jvm')),
                   hasLength(1));
+            });
+
+            test('bundles the mapping of the variant packaged last', () async {
+              // R8 was UP-TO-DATE for release (a Dart-only change), so its
+              // mapping is older than freeRelease's, but its APK is newer.
+              writeMapping(mapping, mapId, modified: DateTime(2026, 1, 1));
+              writeMapping(
+                  '$buildDir/app/outputs/mapping/freeRelease/mapping.txt',
+                  'f9245ea8f32c0d479b2e12eac7d01f87792e3464ee8d263e8a365d7651196605',
+                  modified: DateTime(2026, 1, 2));
+              fs.file('$buildDir/app/outputs/bundle/freeRelease/app.aab')
+                ..createSync(recursive: true)
+                ..setLastModifiedSync(DateTime(2026, 1, 2));
+              const apkDir = '$buildDir/app/outputs/apk/release';
+              fs.file('$apkDir/output-metadata.json')
+                ..createSync(recursive: true)
+                ..writeAsStringSync('{"variantName": "release", '
+                    '"elements": [{"outputFile": "app-release.apk"}]}');
+              fs.file('$apkDir/app-release.apk')
+                ..createSync()
+                ..setLastModifiedSync(DateTime(2026, 1, 3));
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(bundleIds(commandLog), [bundleId]);
+            });
+
+            test('skips when the newest mapping has no map ID', () async {
+              writeMapping(mapping, mapId, modified: DateTime(2026, 1, 1));
+              writeMapping(
+                  '$buildDir/app/outputs/mapping/freeRelease/mapping.txt', null,
+                  modified: DateTime(2026, 1, 2));
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(jvmCommands(commandLog), isEmpty);
+            });
+
+            test('bundles the source sets of the mapping\'s variant', () async {
+              writeMapping(mapping, mapId, modified: DateTime(2026, 1, 1));
+              writeMapping(
+                  '$buildDir/app/outputs/mapping/freeRelease/mapping.txt',
+                  'f9245ea8f32c0d479b2e12eac7d01f87792e3464ee8d263e8a365d7651196605',
+                  modified: DateTime(2026, 1, 2));
+              for (final flavor in ['free', 'paid']) {
+                fs.file('android/app/src/$flavor/kotlin/io/Config.kt')
+                  ..createSync(recursive: true)
+                  ..writeAsStringSync(flavor);
+              }
+              late String config;
+              pm.onCommand = (command) {
+                if (command.contains('bundle-jvm')) {
+                  config = fs
+                      .file(
+                          fs.path.join(command.split(' ').last, 'io/Config.kt'))
+                      .readAsStringSync();
+                }
+              };
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(bundleIds(commandLog),
+                  ['f702ceeb-7534-3c3d-b3e8-2e73adb06104']);
+              expect(config, 'free');
             });
 
             test('uses jvm_source_paths', () async {
@@ -513,6 +577,18 @@ void main() {
               final commandLog = await runWith(version, 'upload_sources: true');
 
               expect(jvmCommands(commandLog), isEmpty);
+            });
+
+            test("ignores another variant's Sentry Android Gradle Plugin file",
+                () async {
+              fs.file(
+                  '$buildDir/app/intermediates/assets/debug/mergeDebugAssets/sentry-debug-meta.properties')
+                ..createSync(recursive: true)
+                ..writeAsStringSync('io.sentry.bundle-ids=abc');
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(bundleIds(commandLog), [bundleId]);
             });
           });
         });

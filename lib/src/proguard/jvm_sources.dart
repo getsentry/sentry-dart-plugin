@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:file/file.dart';
 
 import '../configuration.dart';
@@ -7,15 +9,181 @@ import '../utils/log.dart';
 /// `android/app/src/<source set>/`.
 const _jvmSourceFolderNames = ['java', 'kotlin'];
 
+/// The build variant a mapping belongs to (`freeRelease`), from its
+/// `<build_path>/app/outputs/mapping/<variant>/mapping.txt` path, or null for
+/// a mapping anywhere else (`proguard_mapping_path`), whose folder names say
+/// nothing about the variant.
+String? variantOfMapping(
+    FileSystem fs, Configuration config, String mappingPath) {
+  final variantDir = fs.path.dirname(mappingPath);
+  final agpMappingDir =
+      fs.path.join(config.buildFilesFolder, 'app', 'outputs', 'mapping');
+  if (!fs.path.equals(fs.path.dirname(variantDir), agpMappingDir)) {
+    return null;
+  }
+  return fs.path.basename(variantDir);
+}
+
+/// Picks the mapping of the build that just ran from [mappings] (newest
+/// first, as `findProguardMappings` returns them).
+///
+/// The mtime of `mapping.txt` alone can't tell: R8 leaves it untouched when
+/// minification is UP-TO-DATE, e.g. after a Dart-only change, so another
+/// variant's mapping can look newer. The APK or AAB is packaged again on
+/// every such build. So each variant counts with the newer of its mapping
+/// and its package, and the newest wins: a variant whose package was moved
+/// away still wins with a mapping newer than every other variant's output.
+/// Falls back to [mappings].first when none of them can be dated.
+Future<String> pickBuiltMapping(
+    FileSystem fs, Configuration config, List<String> mappings) async {
+  if (mappings.length < 2) {
+    return mappings.first;
+  }
+  final packaged = await _packagedTimesByVariant(fs, config);
+  String? picked;
+  DateTime? pickedTime;
+  for (final mapping in mappings) {
+    final file = fs.file(mapping);
+    final times = [
+      packaged[variantOfMapping(fs, config, mapping)],
+      if (await file.exists()) await file.lastModified(),
+    ].whereType<DateTime>();
+    if (times.isEmpty) continue;
+    final time = times.reduce((a, b) => a.isAfter(b) ? a : b);
+    if (pickedTime == null || time.isAfter(pickedTime)) {
+      picked = mapping;
+      pickedTime = time;
+    }
+  }
+  if (picked == null) {
+    picked = mappings.first;
+    Log.current.debug('JVM sources: no mapping or package could be dated, '
+        'taking $picked.');
+  } else {
+    Log.current.debug('JVM sources: taking $picked, whose variant was '
+        'built last ($pickedTime).');
+  }
+  final skipped = mappings.where((m) => m != picked);
+  Log.current.debug('JVM sources: skipping ${skipped.join(', ')}.');
+  return picked;
+}
+
+/// The time each variant was last packaged: the newest file in
+/// `<build_path>/app/outputs/bundle/<variant>/`, and the newest APK listed
+/// by an `output-metadata.json` under `<build_path>/app/outputs/apk/`,
+/// whose `variantName` names the variant (`processReleaseResources` on
+/// AGP 4.1, which [_variantOfMetadata] unwraps).
+Future<Map<String, DateTime>> _packagedTimesByVariant(
+    FileSystem fs, Configuration config) async {
+  final outputs = fs.path.join(config.buildFilesFolder, 'app', 'outputs');
+  final times = <String, DateTime>{};
+  void record(String variant, DateTime time) {
+    final current = times[variant];
+    if (current == null || time.isAfter(current)) {
+      times[variant] = time;
+    }
+  }
+
+  final bundleDir = fs.directory(fs.path.join(outputs, 'bundle'));
+  if (await bundleDir.exists()) {
+    await for (final variantDir in bundleDir.list(followLinks: false)) {
+      if (variantDir is! Directory) continue;
+      await for (final file in variantDir.list(followLinks: false)) {
+        if (file is File) {
+          record(fs.path.basename(variantDir.path), await file.lastModified());
+        }
+      }
+    }
+  }
+
+  final apkDir = fs.directory(fs.path.join(outputs, 'apk'));
+  if (await apkDir.exists()) {
+    await for (final entity
+        in apkDir.list(recursive: true, followLinks: false)) {
+      if (entity is! File ||
+          fs.path.basename(entity.path) != 'output-metadata.json') {
+        continue;
+      }
+      final Object? json;
+      try {
+        json = jsonDecode(await entity.readAsString());
+      } on FormatException {
+        continue;
+      }
+      final variant =
+          _variantOfMetadata(json is Map ? json['variantName'] : null);
+      final elements = json is Map ? json['elements'] : null;
+      if (variant is! String || elements is! List) continue;
+      final dir = fs.path.dirname(entity.path);
+      for (final element in elements) {
+        final name = element is Map ? element['outputFile'] : null;
+        if (name is! String) continue;
+        final apk = fs.file(fs.path.join(dir, name));
+        if (await apk.exists()) {
+          record(variant, await apk.lastModified());
+        }
+      }
+    }
+  }
+  return times;
+}
+
+/// The variant an `output-metadata.json` names: AGP 4.1 wrote the name of
+/// the task that made it (`processFreeReleaseResources`) in place of the
+/// variant (`freeRelease`).
+String? _variantOfMetadata(Object? name) {
+  if (name is! String) return null;
+  final match = RegExp(r'^process([A-Z].*)Resources$').firstMatch(name);
+  if (match == null) return name;
+  final variant = match.group(1)!;
+  return variant[0].toLowerCase() + variant.substring(1);
+}
+
+/// Splits a camelCase name into lowercase words: `freeArmRelease` ->
+/// `[free, arm, release]`.
+List<String> _words(String name) => name
+    .split(RegExp(r'(?=[A-Z])'))
+    .where((w) => w.isNotEmpty)
+    .map((w) => w.toLowerCase())
+    .toList();
+
+/// Whether the words of [sourceSet] are a run in [variantWords]. Flavor,
+/// build type, combined flavor and variant source sets are all such runs of
+/// the variant name (`free`, `release`, `freeArm`, `freeArmRelease` for
+/// `freeArmRelease`).
+///
+/// The flavor dimensions aren't known here, so a flavor whose name starts
+/// another's (`prod` and `prodEu` in one dimension) looks like a flavor of
+/// it, the same as `prod` and `eu` in two dimensions: building `prodEu`
+/// then also takes `prod`'s sources. Such apps set `jvm_source_paths`.
+bool _isPartOfVariant(List<String> sourceSet, List<String> variantWords) {
+  for (var i = 0; i + sourceSet.length <= variantWords.length; i++) {
+    var match = true;
+    for (var j = 0; j < sourceSet.length; j++) {
+      if (variantWords[i + j] != sourceSet[j]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return true;
+  }
+  return false;
+}
+
 /// Returns the Java/Kotlin source roots to bundle: the folders that contain
 /// the package folders (`.../kotlin/io/sentry/...`).
 ///
-/// Uses [Configuration.jvmSourcePaths] when set. Otherwise returns every
-/// `android/app/src/<source set>/{java,kotlin}` of the Flutter project, so
-/// the sources of every flavor and build type are included.
+/// Uses [Configuration.jvmSourcePaths] when set. Otherwise returns the
+/// `android/app/src/<source set>/{java,kotlin}` folders the Android Gradle
+/// Plugin compiles [variant] from: `main`, then its flavors, build type and
+/// the variant itself, so another variant's copy of a class is never
+/// bundled (but see [_isPartOfVariant] for flavors that start another
+/// flavor's name). With no [variant], returns those of every source set but
+/// the test ones.
 Future<List<String>> findJvmSourceRoots({
   required FileSystem fs,
   required Configuration config,
+  String? variant,
 }) async {
   if (config.jvmSourcePaths.isNotEmpty) {
     final roots = <String>[];
@@ -34,19 +202,45 @@ Future<List<String>> findJvmSourceRoots({
   if (!await srcDir.exists()) {
     return [];
   }
-  final roots = <String>[];
-  await for (final sourceSet in srcDir.list(followLinks: false)) {
-    if (sourceSet is! Directory) {
+  final variantWords = variant == null ? null : _words(variant);
+  // Source set name -> number of variant words it covers (main: 0), which
+  // orders them from the most general to the most specific.
+  final sourceSets = <String, int>{};
+  await for (final entity in srcDir.list(followLinks: false)) {
+    if (entity is! Directory) {
       continue;
     }
+    final name = fs.path.basename(entity.path);
+    if (name == 'main') {
+      sourceSets[name] = 0;
+      continue;
+    }
+    final words = _words(name);
+    if (variantWords == null) {
+      // Test sources are never in the app.
+      if (words.first != 'test' && !name.startsWith('androidTest')) {
+        sourceSets[name] = words.length;
+      }
+    } else if (_isPartOfVariant(words, variantWords)) {
+      sourceSets[name] = words.length;
+    }
+  }
+  final ordered = sourceSets.keys.toList()
+    ..sort((a, b) {
+      final bySpecificity = sourceSets[a]!.compareTo(sourceSets[b]!);
+      return bySpecificity != 0 ? bySpecificity : a.compareTo(b);
+    });
+
+  final roots = <String>[];
+  for (final sourceSet in ordered) {
     for (final name in _jvmSourceFolderNames) {
-      final root = fs.directory(fs.path.join(sourceSet.path, name));
+      final root = fs.directory(fs.path.join(srcDir.path, sourceSet, name));
       if (await root.exists()) {
         roots.add(root.path);
       }
     }
   }
-  return roots..sort();
+  return roots;
 }
 
 /// Copies the files of every root in [roots] into [target], keeping their
@@ -55,8 +249,8 @@ Future<List<String>> findJvmSourceRoots({
 /// `sentry-cli debug-files bundle-jvm` takes a single folder and names each
 /// file by its path in it, which has to be the package path for the server
 /// to find it (`io/sentry/Foo.jvm`, not `kotlin/io/sentry/Foo.jvm`). A file
-/// in several source sets (e.g. one class per flavor) is taken from the
-/// last root.
+/// in several roots is taken from the last one, the most specific source set
+/// in [findJvmSourceRoots]'s order.
 Future<int> stageJvmSources(
   FileSystem fs,
   List<String> roots,
@@ -80,22 +274,36 @@ Future<int> stageJvmSources(
   return count;
 }
 
-/// Whether the Sentry Android Gradle Plugin already bundles the sources of
-/// this build: its `sentry-debug-meta.properties` with `io.sentry.bundle-ids`
-/// is in the merged assets. The SDK then reports SAGP's bundle IDs.
-Future<bool> hasSagpSourceBundle(FileSystem fs, Configuration config) async {
-  final assetsDir = fs.directory(
-      fs.path.join(config.buildFilesFolder, 'app', 'intermediates', 'assets'));
-  if (!await assetsDir.exists()) {
-    return false;
-  }
-  await for (final entity
-      in assetsDir.list(recursive: true, followLinks: false)) {
-    if (entity is File &&
-        fs.path.basename(entity.path) == 'sentry-debug-meta.properties' &&
-        (await entity.readAsString()).contains('io.sentry.bundle-ids')) {
-      return true;
+/// The `sentry-debug-meta.properties` of the Sentry Android Gradle Plugin
+/// with `io.sentry.bundle-ids` in the merged assets of [variant], or null.
+/// When there is one, SAGP already bundles the sources of this build and the
+/// SDK reports its bundle IDs.
+///
+/// Only the assets of [variant] count: a file left by another variant says
+/// nothing about this build. With no [variant], every variant's do.
+Future<String?> findSagpSourceBundle(
+  FileSystem fs,
+  Configuration config, {
+  String? variant,
+}) async {
+  final intermediates =
+      fs.path.join(config.buildFilesFolder, 'app', 'intermediates');
+  // AGP 7.1+ merges into `assets/<variant>/`, older AGP into
+  // `merged_assets/<variant>/`.
+  for (final folder in ['assets', 'merged_assets']) {
+    final dir = fs.directory(variant == null
+        ? fs.path.join(intermediates, folder)
+        : fs.path.join(intermediates, folder, variant));
+    if (!await dir.exists()) {
+      continue;
+    }
+    await for (final entity in dir.list(recursive: true, followLinks: false)) {
+      if (entity is File &&
+          fs.path.basename(entity.path) == 'sentry-debug-meta.properties' &&
+          (await entity.readAsString()).contains('io.sentry.bundle-ids')) {
+        return entity.path;
+      }
     }
   }
-  return false;
+  return null;
 }
