@@ -131,6 +131,24 @@ sentry:
       expect(output.lines.last, 'Release finalized with 1 warning: demo@1.0.0');
     });
 
+    for (final hasOtherBuild in [false, true]) {
+      test(
+          'warns once for a Gradle APK without metadata '
+          '${hasOtherBuild ? "alongside a valid build" : "on its own"}',
+          () async {
+        if (hasOtherBuild) BuildOutputFixtures(fs).apk();
+        const apk =
+            'build/app/outputs/apk/staging/release/app-staging-release.apk';
+        fs.file(apk).createSync(recursive: true);
+
+        expect(await run(options: mobile), 0);
+        expect(errors.lines.single,
+            contains('$apk: not listed in output-metadata.json'));
+        expect(
+            output.lines.last, 'Release finalized with 1 warning: demo@1.0.0');
+      });
+    }
+
     test('warns once and continues when build outputs cannot be listed',
         () async {
       final failing = MemoryFileSystem.test(opHandle: (context, operation) {

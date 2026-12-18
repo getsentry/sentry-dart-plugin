@@ -314,7 +314,14 @@ void main() {
       await expectDetected('com.example.shop@1.2.0+42');
     });
 
-    test('fails for an APK without Gradle output metadata', () async {
+    test('fails for a Gradle APK omitted from existing metadata', () async {
+      outputs.apk();
+      const apk = 'build/app/outputs/apk/release/other.apk';
+      fs.file(apk).createSync();
+      expect(await expectProblem(), '$apk: not listed in output-metadata.json');
+    });
+
+    test('fails for a Flutter APK without Gradle output metadata', () async {
       outputs.apk();
       fs
           .file('build/app/outputs/flutter-apk/app-profile.apk')

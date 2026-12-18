@@ -40,6 +40,7 @@ Future<ReleaseDetection> detectReleaseFromBuildOutputs(
   final apps = <String, AppMetadata>{};
   final problems = <String>[];
   final gradleApks = <String>[];
+  final discoveredApks = <String>[];
   final flutterApks = <String>[];
   String describe(Exception e, String path) => e is FileSystemException
       ? '${e.path ?? path}: ${e.osError?.message ?? e.message}'
@@ -55,6 +56,9 @@ Future<ReleaseDetection> detectReleaseFromBuildOutputs(
   for (final output in outputs) {
     try {
       switch (output.kind) {
+        case BuildOutputKind.gradleApk:
+          discoveredApks.add(output.path);
+          break;
         case BuildOutputKind.apkOutputMetadata:
           final directory = path.dirname(output.path);
           final apks =
@@ -115,6 +119,15 @@ Future<ReleaseDetection> detectReleaseFromBuildOutputs(
       }
     } on Exception catch (e) {
       problems.add(describe(e, output.path));
+    }
+  }
+
+  // An APK can survive a partial clean without its metadata. Don't pick
+  // another variant's release when we can't identify every APK.
+  final listedApks = gradleApks.map(path.normalize).toSet();
+  for (final apk in discoveredApks) {
+    if (!listedApks.contains(path.normalize(apk))) {
+      problems.add('$apk: not listed in output-metadata.json');
     }
   }
 

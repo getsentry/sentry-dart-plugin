@@ -3,6 +3,7 @@ import 'package:file/file.dart';
 enum BuildOutputKind {
   /// Gradle's description of the APKs in its directory.
   apkOutputMetadata,
+  gradleApk,
 
   /// A copy of a Gradle APK that Flutter puts in `flutter-apk`.
   flutterApk,
@@ -31,8 +32,8 @@ Future<List<BuildOutput>> findMobileBuildOutputs(
   final ios = path.join(buildDir, 'ios');
 
   final outputs = <BuildOutput>[];
-  Future<void> add(BuildOutputKind kind, String directory,
-      bool Function(FileSystemEntity entity) test,
+  Future<List<String>> find(
+      String directory, bool Function(FileSystemEntity entity) test,
       {bool recursive = false}) async {
     final paths = <String>[];
     final dir = fs.directory(directory);
@@ -44,6 +45,12 @@ Future<List<BuildOutput>> findMobileBuildOutputs(
     }
     // Listing order depends on the file system; keep messages stable.
     paths.sort();
+    return paths;
+  }
+
+  Future<void> add(BuildOutputKind kind, String directory,
+      bool Function(FileSystemEntity entity) test) async {
+    final paths = await find(directory, test);
     outputs.addAll(paths.map((p) => BuildOutput(kind, p)));
   }
 
@@ -53,9 +60,19 @@ Future<List<BuildOutput>> findMobileBuildOutputs(
       e is Directory && e.basename.endsWith(extension);
 
   // apk/<buildType>/ or apk/<flavor>/<buildType>/
-  await add(BuildOutputKind.apkOutputMetadata, path.join(android, 'apk'),
-      (e) => e is File && e.basename == 'output-metadata.json',
+  final gradleFiles = await find(
+      path.join(android, 'apk'),
+      (e) =>
+          isFile(e, '.apk') ||
+          (e is File && e.basename == 'output-metadata.json'),
       recursive: true);
+  for (final file in gradleFiles) {
+    outputs.add(BuildOutput(
+        file.endsWith('.apk')
+            ? BuildOutputKind.gradleApk
+            : BuildOutputKind.apkOutputMetadata,
+        file));
+  }
   await add(BuildOutputKind.flutterApk, path.join(android, 'flutter-apk'),
       (e) => isFile(e, '.apk'));
   // bundle/<variant>/<name>.aab
