@@ -60,7 +60,8 @@ Future<Set<String>> collectDebugFilesForDartMap({
   }
 
   if (foundAndroidPaths.isEmpty) {
-    Log.warn('No Android symbols found in the configured symbols folder.');
+    Log.current
+        .debug('No Android symbols found in the configured symbols folder.');
   }
 
   // iOS App.framework.dSYM may live either in the configured symbols folder
@@ -106,7 +107,7 @@ Future<Set<String>> collectDebugFilesForDartMap({
   }
 
   if (foundIosPaths.isEmpty) {
-    Log.warn(
+    Log.current.debug(
         'No iOS symbols found in the configured symbols folder, build folder, or project root.');
   }
 
