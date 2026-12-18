@@ -2,7 +2,9 @@
 
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
+import re
+import socketserver
 import sys
 import threading
 import binascii
@@ -11,9 +13,9 @@ import json
 apiOrg = 'sentry-sdks'
 apiProject = 'sentry-dart-plugin'
 uri = urlparse(sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:8000')
-version = '1.0.0'
-appIdentifier = 'testapp'
 uploads = {}
+# (HTTP method, release) of each request that names a release.
+releaseRequests: list[tuple[str, str]] = []
 
 
 def registerUpload(name: str):
@@ -27,7 +29,7 @@ def registerUpload(name: str):
 class Handler(BaseHTTPRequestHandler):
     body = None
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         self.start_response()
 
         if self.path == "/STOP":
@@ -43,16 +45,16 @@ class Handler(BaseHTTPRequestHandler):
                            '"accept":["debug_files","release_files","pdbs","sources","bcsymbolmaps", "artifact_bundles", "artifact_bundles_v2"]}')
         elif self.isApi('/api/0/organizations/{}/repos/'.format(apiOrg)):
             self.writeJSONFile("integration-server-assets/repos.json")
-        elif self.isApi('/api/0/organizations/{}/releases/{}@{}/previous-with-commits/'.format(apiOrg, appIdentifier, version)):
+        elif self.isApi('/api/0/organizations/{}/releases/{{release}}/previous-with-commits/'.format(apiOrg)):
             self.writeJSON('{ }')
-        elif self.isApi('/api/0/projects/{}/{}/releases/{}@{}/files/'.format(apiOrg, apiProject, appIdentifier, version)):
+        elif self.isApi('/api/0/projects/{}/{}/releases/{{release}}/files/'.format(apiOrg, apiProject)):
             self.writeJSONFile("integration-server-assets/artifacts.json")
         else:
             self.writeNoApiMatchesError()
 
         self.flushLogs()
 
-    def do_POST(self):
+    def do_POST(self) -> None:
         self.start_response()
 
         if self.isApi('api/0/projects/{}/{}/files/difs/assemble/'.format(apiOrg, apiProject)):
@@ -76,11 +78,15 @@ class Handler(BaseHTTPRequestHandler):
             self.writeJSON(jsonResponse)
         elif self.isApi('api/0/projects/{}/{}/releases/'.format(apiOrg, apiProject)):
             self.writeJSONFile("integration-server-assets/release.json")
-        elif self.isApi('/api/0/organizations/{}/releases/{}@{}/deploys/'.format(apiOrg, appIdentifier, version)):
+        # sentry-cli 3.x creates releases via the organization endpoint.
+        elif self.isApi('api/0/organizations/{}/releases/'.format(apiOrg)):
+            releaseRequests.append((self.command, json.loads(self.body)['version']))
+            self.writeJSONFile("integration-server-assets/release.json")
+        elif self.isApi('/api/0/organizations/{}/releases/{{release}}/deploys/'.format(apiOrg)):
             self.writeJSONFile("integration-server-assets/deploy.json")
-        elif self.isApi('/api/0/projects/{}/{}/releases/{}@{}/files/'.format(apiOrg, apiProject, appIdentifier, version)):
+        elif self.isApi('/api/0/projects/{}/{}/releases/{{release}}/files/'.format(apiOrg, apiProject)):
             self.writeJSONFile("integration-server-assets/artifact.json")
-        elif self.isApi('/api/0/organizations/{}/releases/{}@{}/assemble/'.format(apiOrg, appIdentifier, version)):
+        elif self.isApi('/api/0/organizations/{}/releases/{{release}}/assemble/'.format(apiOrg)):
             self.writeJSONFile("integration-server-assets/assemble-artifacts-response.json")
         elif self.isApi('/api/0/projects/{}/{}/files/dsyms/'.format(apiOrg, apiProject)):
             self.writeJSONFile("integration-server-assets/debug-info-files.json")
@@ -97,12 +103,12 @@ class Handler(BaseHTTPRequestHandler):
 
         self.flushLogs()
 
-    def do_PUT(self):
+    def do_PUT(self) -> None:
         self.start_response()
 
-        if self.isApi('/api/0/organizations/{}/releases/{}@{}/'.format(apiOrg, appIdentifier, version)):
+        if self.isApi('/api/0/organizations/{}/releases/{{release}}/'.format(apiOrg)):
             self.writeJSONFile("integration-server-assets/release.json")
-        elif self.isApi('/api/0/projects/{}/{}/releases/{}@{}/'.format(apiOrg, apiProject, appIdentifier, version)):
+        elif self.isApi('/api/0/projects/{}/{}/releases/{{release}}/'.format(apiOrg, apiProject)):
             self.writeJSONFile("integration-server-assets/release.json")
         else:
             self.writeNoApiMatchesError()
@@ -131,13 +137,20 @@ class Handler(BaseHTTPRequestHandler):
                 return binascii.hexlify(bytearray(content))
         return None
 
-    def isApi(self, api: str):
-        noQueryAPI = api.split('?')[0]
-        noQueryPath = self.path.split('?')[0]
-        if noQueryPath.strip('/') == noQueryAPI.strip('/'):
-            self.log_message("Matched API endpoint {}".format(api))
-            return True
-        return False
+    # A `{release}` segment in `api` matches any release and records it.
+    def isApi(self, api: str) -> bool:
+        noQueryAPI = api.split('?')[0].strip('/')
+        noQueryPath = self.path.split('?')[0].strip('/')
+        pattern = re.escape(noQueryAPI).replace(
+            re.escape('{release}'), '(?P<release>[^/]+)')
+        match = re.fullmatch(pattern, noQueryPath)
+        if match is None:
+            return False
+        self.log_message("Matched API endpoint {}".format(api))
+        release = match.groupdict().get('release')
+        if release is not None:
+            releaseRequests.append((self.command, unquote(release)))
+        return True
 
     def writeNoApiMatchesError(self):
         err = "Error: no API matched {} '{}'".format(self.command, self.path)
@@ -165,8 +178,17 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.flush()
 
 
+class Server(ThreadingHTTPServer):
+    # HTTPServer.server_bind() resolves the bound address through
+    # socket.getfqdn(), a reverse DNS lookup that can stall for tens of seconds
+    # on CI runners and delay the readiness signal the tests wait for.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 try:
-    httpd = ThreadingHTTPServer((uri.hostname, uri.port), Handler)
+    httpd = Server((uri.hostname, uri.port), Handler)
     print("INTEGRATION_SERVER_READY", flush=True)
     print("HTTP server listening on {}".format(uri.geturl()), flush=True)
     print("To stop the server, execute a GET request to {}/STOP".format(uri.geturl()), flush=True)
@@ -174,6 +196,9 @@ try:
 except KeyboardInterrupt:
     pass
 finally:
+    print('Release requests:')
+    for method, release in releaseRequests:
+        print('  {} {}'.format(method, release))
     print('Upload stats:')
     for k in sorted(uploads):
         v = uploads[k]

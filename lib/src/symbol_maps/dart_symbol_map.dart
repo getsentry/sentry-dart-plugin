@@ -4,6 +4,7 @@ import '../configuration.dart';
 import '../utils/log.dart';
 import '../utils/path.dart';
 import 'dart_symbol_map_debug_files_collector.dart';
+import 'dart_symbol_map_detector.dart';
 import 'dart_symbol_map_uploader.dart';
 
 /// Single entrypoint to upload Dart obfuscation map(s) paired with
@@ -13,21 +14,26 @@ import 'dart_symbol_map_uploader.dart';
 /// Currently only supported for Android (apk/appbundle) and iOS (ios/ipa).
 ///
 /// Steps:
-/// - Resolves the Dart symbol map path from config
+/// - Resolves the Dart symbol map path from config, or detects the map when
+///   no path is set
 /// - Collects relevant debug files
 /// - Uploads the map once per debug file via the CLI
 Future<void> uploadDartSymbolMap({
   required FileSystem fs,
   required Configuration config,
 }) async {
-  final String? resolvedMapPath = await resolveFilePath(
-    fs: fs,
-    rawPath: config.dartSymbolMapPath,
-    missingPathWarning:
-        "Skipping Dart symbol map uploads: no 'dart_symbol_map_path' provided.",
-    fileNotFoundWarning:
-        "Skipping Dart symbol map uploads: Dart symbol map file not found at '${config.dartSymbolMapPath}'.",
-  );
+  // An explicit path always wins. If its file is missing, warn rather than
+  // fall back to detection.
+  final String? resolvedMapPath =
+      config.dartSymbolMapPath?.trim().isNotEmpty == true
+          ? await resolveFilePath(
+              fs: fs,
+              rawPath: config.dartSymbolMapPath,
+              missingPathWarning: noDartSymbolMapMessage,
+              fileNotFoundWarning:
+                  "Skipping Dart symbol map uploads: Dart symbol map file not found at '${config.dartSymbolMapPath}'.",
+            )
+          : await detectDartSymbolMap(fs: fs, config: config);
   if (resolvedMapPath == null) {
     return;
   }
@@ -36,7 +42,7 @@ Future<void> uploadDartSymbolMap({
       await collectDebugFilesForDartMap(fs: fs, config: config);
 
   if (debugFiles.isEmpty) {
-    Log.warn(
+    Log.current.warn(
         'Skipping Dart symbol map uploads: no Flutter-relevant debug files found.');
     return;
   }
