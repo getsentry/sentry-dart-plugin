@@ -7,7 +7,7 @@ extension StringValidations on String? {
 
 extension DirectorySearch on Directory {
   Stream<FileSystemEntity> find(RegExp regexp) async* {
-    await for (final entity in list(recursive: true)) {
+    await for (final entity in list(recursive: true, followLinks: false)) {
       if (regexp.hasMatch(entity.path)) {
         yield entity;
       }

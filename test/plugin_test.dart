@@ -431,6 +431,26 @@ void main() {
           ]);
         });
 
+        test('skips linked trees when looking for split debug info', () async {
+          fs
+              .file('build/nested/app.ios-arm64.symbols')
+              .createSync(recursive: true);
+          // Multiple paths back to the build tree, as in a Flutter workspace.
+          fs
+              .link('build/ios/sentry_flutter')
+              .createSync('/build', recursive: true);
+          fs
+              .link('build/macos/sentry_flutter')
+              .createSync('/build', recursive: true);
+
+          final commands =
+              await runWith('1.0.0', 'symbols_path: build/symbols');
+
+          expect(commands.where((c) => c.endsWith('.symbols')), [
+            '$cli $commonArgs debug-files upload $orgAndProject build/nested/app.ios-arm64.symbols',
+          ]);
+        });
+
         test('emits dart-symbol-map upload command', () async {
           const version = '1.0.0';
           // Create Android symbols and a fake Dart symbol map
