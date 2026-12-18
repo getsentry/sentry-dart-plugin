@@ -15,7 +15,8 @@ class BuildOutputFixtures {
   String get _ios => fs.path.join(buildDir, 'ios');
 
   /// Gradle's APKs for one variant with their `output-metadata.json`, and
-  /// Flutter's copies of them in `flutter-apk`. Returns the copies.
+  /// Flutter's copies of them in `flutter-apk`, renamed the way Flutter does
+  /// (`app<-abi><-flavor>-<buildType>.apk`). Returns the copies.
   ///
   /// With [abis], writes one APK per ABI, as `--split-per-abi` does, each
   /// with the version code in [abiVersionCodes] or [versionCode].
@@ -30,17 +31,37 @@ class BuildOutputFixtures {
   }) {
     final directory = fs.path
         .joinAll([_android, 'apk', if (flavor != null) flavor, buildType]);
-    final prefix = flavor == null ? 'app' : 'app-$flavor';
-    final outputs = abis.isEmpty
-        ? {'$prefix-$buildType.apk': versionCode}
-        : {
-            for (final abi in abis)
-              '$prefix-$abi-$buildType.apk': abiVersionCodes[abi] ?? versionCode
-          };
+    final elements = <Map<String, Object>>[];
     final copies = <String>[];
-    for (final output in outputs.keys) {
-      _write(fs.path.join(directory, output), [0x50, 0x4b]);
-      copies.add(_write(fs.path.join(_android, 'flutter-apk', output), [0x50]));
+    for (final abi in abis.isEmpty ? <String?>[null] : abis) {
+      final gradleName = [
+        'app',
+        if (flavor != null) flavor,
+        if (abi != null) abi,
+        buildType
+      ].join('-');
+      final flutterName = [
+        'app',
+        if (abi != null) abi,
+        if (flavor != null) flavor.toLowerCase(),
+        buildType
+      ].join('-');
+      final code = abiVersionCodes[abi] ?? versionCode;
+      // Distinct content per APK, so a copy only matches its original.
+      final content = utf8.encode('$applicationId $gradleName $code');
+      _write(fs.path.join(directory, '$gradleName.apk'), content);
+      copies.add(_write(
+          fs.path.join(_android, 'flutter-apk', '$flutterName.apk'), content));
+      elements.add({
+        'type': abi == null ? 'SINGLE' : 'ONE_OF_MANY',
+        'filters': [
+          if (abi != null) {'filterType': 'ABI', 'value': abi}
+        ],
+        'attributes': [],
+        if (code != null) 'versionCode': code,
+        if (versionName != null) 'versionName': versionName,
+        'outputFile': '$gradleName.apk',
+      });
     }
     _write(
         fs.path.join(directory, 'output-metadata.json'),
@@ -51,17 +72,7 @@ class BuildOutputFixtures {
           'variantName': flavor == null
               ? buildType
               : '$flavor${buildType[0].toUpperCase()}${buildType.substring(1)}',
-          'elements': [
-            for (final entry in outputs.entries)
-              {
-                'type': abis.isEmpty ? 'SINGLE' : 'ONE_OF_MANY',
-                'filters': [],
-                'attributes': [],
-                if (entry.value != null) 'versionCode': entry.value,
-                if (versionName != null) 'versionName': versionName,
-                'outputFile': entry.key,
-              }
-          ],
+          'elements': elements,
           'elementType': 'File',
         })));
     return copies;
@@ -184,11 +195,13 @@ const _androidNamespace = 'http://schemas.android.com/apk/res/android';
 /// An aapt2 protobuf `XmlNode` for an AndroidManifest.xml root element, as
 /// stored in app bundles. With [compiledVersionCode], the version code is
 /// only stored as a compiled integer, without the raw string.
+/// [rawVersionCode] stores an arbitrary raw version code instead.
 Uint8List bundleManifest({
   String? package = 'com.example.shop',
   String? versionName = '1.2.0',
   int? versionCode = 42,
   bool compiledVersionCode = false,
+  String? rawVersionCode,
   String rootElement = 'manifest',
 }) {
   List<int> attribute(String namespace, String name, String value,
@@ -203,7 +216,10 @@ Uint8List bundleManifest({
     ..._protoBytes(1,
         [..._protoString(1, 'android'), ..._protoString(2, _androidNamespace)]),
     ..._protoString(3, rootElement),
-    if (versionCode != null)
+    if (rawVersionCode != null)
+      ..._protoBytes(
+          4, attribute(_androidNamespace, 'versionCode', rawVersionCode))
+    else if (versionCode != null)
       ..._protoBytes(
           4,
           attribute(_androidNamespace, 'versionCode',

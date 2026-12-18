@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io' as io;
 import 'dart:typed_data';
 
@@ -178,6 +179,10 @@ void main() {
         '[]',
         '{"elements": []}',
         '{"applicationId": "a", "elements": [{"versionCode": 1}]}',
+        '{"applicationId": "a", "elements": [{"versionCode": {}, "outputFile": "a.apk"}]}',
+        '{"applicationId": "a", "elements": [{"versionCode": "56", "outputFile": "a.apk"}]}',
+        '{"applicationId": "a", "elements": [{"versionCode": 5.5, "outputFile": "a.apk"}]}',
+        '{"applicationId": "a", "elements": [{"versionName": 1, "outputFile": "a.apk"}]}',
       ]) {
         expect(() => readApkOutputMetadata(json), throwsFormatException,
             reason: json);
@@ -200,6 +205,11 @@ void main() {
     test('reads a manifest without a version name', () {
       final app = readBundleManifest(bundleManifest(versionName: null));
       expect(app.release, 'com.example.shop+42');
+    });
+
+    test('rejects a version code that is not an integer', () {
+      expect(() => readBundleManifest(bundleManifest(rawVersionCode: 'abc')),
+          throwsFormatException);
     });
 
     test('rejects a version name that refers to a resource', () {
@@ -312,7 +322,60 @@ void main() {
       expect(
           await expectProblem(),
           'build/app/outputs/flutter-apk/app-profile.apk: '
-          'no matching output-metadata.json from Gradle');
+          "not a copy of an APK in Gradle's output-metadata.json");
+    });
+
+    test(
+        'fails for a Flutter APK that differs from the Gradle APK of the same '
+        'name', () async {
+      outputs.apk();
+      // Left from another build, e.g. with another application ID.
+      fs
+          .file('build/app/outputs/flutter-apk/app-release.apk')
+          .writeAsStringSync('com.example.other app-release 7');
+      expect(
+          await expectProblem(),
+          'build/app/outputs/flutter-apk/app-release.apk: '
+          "not a copy of an APK in Gradle's output-metadata.json");
+    });
+
+    test('matches Flutter APKs to Gradle APKs by content, not name', () async {
+      // Gradle: app-staging-arm64-v8a-release.apk,
+      // Flutter: app-arm64-v8a-staging-release.apk
+      final copies =
+          outputs.apk(flavor: 'staging', abis: ['armeabi-v7a', 'arm64-v8a']);
+      expect(copies, contains(endsWith('app-arm64-v8a-staging-release.apk')));
+      await expectDetected('com.example.shop@1.2.0+42', sources: [
+        'build/app/outputs/apk/staging/release/app-staging-armeabi-v7a-release.apk',
+        'build/app/outputs/apk/staging/release/app-staging-arm64-v8a-release.apk',
+      ]);
+    });
+
+    test('fails for an invalid version code in output metadata', () async {
+      outputs.apk();
+      final metadata =
+          fs.file('build/app/outputs/apk/release/output-metadata.json');
+      final json = jsonDecode(metadata.readAsStringSync()) as Map;
+      (json['elements'] as List).single['versionCode'] = {};
+      metadata.writeAsStringSync(jsonEncode(json));
+      expect(
+          await expectProblem(),
+          contains(
+              'output-metadata.json: invalid versionCode of app-release.apk'));
+    });
+
+    test('fails instead of throwing when build outputs cannot be listed',
+        () async {
+      fs = MemoryFileSystem.test(opHandle: (context, operation) {
+        if (context.endsWith('app/outputs/apk') &&
+            operation == FileSystemOp.exists) {
+          throw const io.FileSystemException('Directory listing failed',
+              'build/app/outputs/apk', io.OSError('Permission denied', 13));
+        }
+      });
+      final detection = await detect();
+      expect(detection.app, isNull);
+      expect(detection.problem, 'build/app/outputs/apk: Permission denied');
     });
 
     test('ignores output metadata of APKs that no longer exist', () async {

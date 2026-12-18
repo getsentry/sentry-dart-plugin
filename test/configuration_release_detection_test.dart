@@ -151,6 +151,37 @@ void main() {
     expect(sut.effectiveDist, isNull);
   });
 
+  group('with a version name that contains +', () {
+    setUp(() {
+      outputs.apk(versionName: '1.2.0+beta', versionCode: 56);
+    });
+
+    test('matches the SDK', () async {
+      final sut = await load();
+      expect(sut.effectiveRelease, 'com.example.shop@1.2.0+beta+56');
+      expect(sut.effectiveDist, '56');
+    });
+
+    test('keeps it with a configured name', () async {
+      final sut = await load(file: ConfigurationValues(name: 'shop'));
+      expect(sut.effectiveRelease, 'shop@1.2.0+beta+56');
+      expect(sut.effectiveDist, '56');
+    });
+
+    test('keeps it with a configured dist', () async {
+      final sut = await load(env: ConfigurationValues(dist: '7'));
+      expect(sut.effectiveRelease, 'com.example.shop@1.2.0+beta+7');
+      expect(sut.effectiveDist, '7');
+    });
+  });
+
+  test('keeps the previous release for an invalid version code', () async {
+    outputs.appBundle(manifest: bundleManifest(rawVersionCode: '{}'));
+    final sut = await load();
+    expect(sut.effectiveRelease, 'shop@1.2.0+42');
+    expect(sut.effectiveDist, '42');
+  });
+
   test('keeps a configured name for an output without version name', () async {
     outputs.appBundle(manifest: bundleManifest(versionName: null));
     final sut = await load(file: ConfigurationValues(name: 'shop'));

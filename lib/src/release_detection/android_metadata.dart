@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'app_metadata.dart';
 
 const _androidNamespace = 'http://schemas.android.com/apk/res/android';
+final _integer = RegExp(r'^-?[0-9]+$');
 
 /// Returns the metadata of each APK listed in a Gradle `output-metadata.json`,
 /// keyed by its file name.
@@ -34,12 +35,16 @@ Map<String, AppMetadata> readApkOutputMetadata(String json) {
     }
     final versionCode = element['versionCode'];
     final versionName = element['versionName'];
+    if (versionCode != null && versionCode is! int) {
+      throw FormatException('invalid versionCode of $outputFile');
+    }
+    if (versionName != null && versionName is! String) {
+      throw FormatException('invalid versionName of $outputFile');
+    }
     result[outputFile] = AppMetadata(
       packageName: applicationId,
-      version: versionName is String ? versionName : null,
-      buildNumber: versionCode is num || versionCode is String
-          ? versionCode.toString()
-          : null,
+      version: versionName as String?,
+      buildNumber: versionCode?.toString(),
     );
   }
   return result;
@@ -72,6 +77,9 @@ AppMetadata readBundleManifest(Uint8List bytes) {
         versionName = _attributeValue(attribute, name!);
       } else if (namespace == _androidNamespace && name == 'versionCode') {
         versionCode = _attributeValue(attribute, name!);
+        if (versionCode != null && !_integer.hasMatch(versionCode)) {
+          throw FormatException('invalid versionCode $versionCode');
+        }
       }
     }
     return AppMetadata(

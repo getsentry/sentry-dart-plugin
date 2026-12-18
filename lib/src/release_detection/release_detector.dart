@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:file/file.dart';
 
 import 'android_metadata.dart';
@@ -38,10 +39,20 @@ Future<ReleaseDetection> detectReleaseFromBuildOutputs(
   final path = fs.path;
   final apps = <String, AppMetadata>{};
   final problems = <String>[];
-  final gradleApks = <String>{};
+  final gradleApks = <String>[];
   final flutterApks = <String>[];
+  String describe(Exception e, String path) => e is FileSystemException
+      ? '${e.path ?? path}: ${e.osError?.message ?? e.message}'
+      : '$path: ${e is FormatException ? e.message : e}';
 
-  for (final output in await findMobileBuildOutputs(fs, buildDir)) {
+  final List<BuildOutput> outputs;
+  try {
+    outputs = await findMobileBuildOutputs(fs, buildDir);
+  } on Exception catch (e) {
+    // Detection must not stop the upload; report and fall back instead.
+    return ReleaseDetection._(problem: describe(e, buildDir));
+  }
+  for (final output in outputs) {
     try {
       switch (output.kind) {
         case BuildOutputKind.apkOutputMetadata:
@@ -53,7 +64,7 @@ Future<ReleaseDetection> detectReleaseFromBuildOutputs(
             // Describes an APK that is gone, e.g. after a partial clean.
             if (!await fs.file(apk).exists()) continue;
             apps[apk] = entry.value;
-            gradleApks.add(entry.key);
+            gradleApks.add(apk);
           }
           break;
         case BuildOutputKind.flutterApk:
@@ -102,19 +113,33 @@ Future<ReleaseDetection> detectReleaseFromBuildOutputs(
           apps[output.path] = _readInfoPlist(entries.values.single);
           break;
       }
-    } on FileSystemException catch (e) {
-      problems
-          .add('${e.path ?? output.path}: ${e.osError?.message ?? e.message}');
     } on Exception catch (e) {
-      // Detection must not stop the upload; report and fall back instead.
-      problems.add('${output.path}: ${e is FormatException ? e.message : e}');
+      problems.add(describe(e, output.path));
     }
   }
 
-  // Flutter copies Gradle's APKs; one without Gradle metadata can't be read.
+  // Flutter copies Gradle's APKs under its own names, so match them by
+  // content. One that isn't a copy can't be read.
+  final digests = <String, Digest>{};
+  Future<Digest> digest(String apk) async =>
+      digests[apk] ??= await sha256.bind(fs.file(apk).openRead()).first;
   for (final apk in flutterApks) {
-    if (!gradleApks.contains(path.basename(apk))) {
-      problems.add('$apk: no matching output-metadata.json from Gradle');
+    try {
+      final size = await fs.file(apk).length();
+      var copied = false;
+      for (final gradleApk in gradleApks) {
+        if (await fs.file(gradleApk).length() == size &&
+            await digest(gradleApk) == await digest(apk)) {
+          copied = true;
+          break;
+        }
+      }
+      if (!copied) {
+        problems.add('$apk: not a copy of an APK in Gradle\'s '
+            'output-metadata.json');
+      }
+    } on Exception catch (e) {
+      problems.add(describe(e, apk));
     }
   }
 

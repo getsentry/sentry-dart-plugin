@@ -131,6 +131,29 @@ sentry:
       expect(output.lines.last, 'Release finalized with 1 warning: demo@1.0.0');
     });
 
+    test('warns once and continues when build outputs cannot be listed',
+        () async {
+      final failing = MemoryFileSystem.test(opHandle: (context, operation) {
+        if (context.endsWith('app/outputs/apk') &&
+            operation == FileSystemOp.exists) {
+          throw const FileSystemException('Directory listing failed',
+              'build/app/outputs/apk', OSError('Permission denied', 13));
+        }
+      });
+      failing
+          .file('pubspec.yaml')
+          .writeAsStringSync(fs.file('pubspec.yaml').readAsStringSync());
+      injector.registerSingleton<FileSystem>(() => failing, override: true);
+      expect(await run(options: mobile), 0);
+      expect(errors.lines, [
+        'Warning: Release not detected from the Android or iOS build outputs: '
+            'build/app/outputs/apk: Permission denied. Using demo@1.0.0. '
+            "To change it, set 'release' or SENTRY_RELEASE to the release the "
+            'app reports.'
+      ]);
+      expect(output.lines.last, 'Release finalized with 1 warning: demo@1.0.0');
+    });
+
     test('shows where the release comes from at debug level', () async {
       BuildOutputFixtures(fs).app();
       expect(await run(level: 'debug', options: mobile), 0);

@@ -77,12 +77,9 @@ class Configuration {
   bool _nameConfigured = false;
   bool _versionConfigured = false;
 
-  /// The release read from the Android or iOS build outputs, used as is when
-  /// no part of it is configured.
-  String? _detectedRelease;
-
-  /// Whether the release defaults were read from the build outputs.
-  bool _releaseDetected = false;
+  /// The app identity read from the Android or iOS build outputs, which
+  /// replaces the `pubspec.yaml` defaults.
+  AppMetadata? _detectedApp;
 
   /// the Web Build folder, defaults to `web`.
   /// Relative to the [buildFilesFolder] so the default resolves to `build/web`.
@@ -219,8 +216,7 @@ class Configuration {
     name = configValues.name ?? pubspec['name'].toString();
     _nameConfigured = configValues.name != null;
     _versionConfigured = configValues.version != null;
-    _detectedRelease = null;
-    _releaseDetected = false;
+    _detectedApp = null;
     uploadDebugSymbols = configValues.uploadDebugSymbols ?? true;
     debugSymbolsRequested = configValues.uploadDebugSymbols == true ||
         (configValues.symbolsPath?.isNotEmpty ?? false);
@@ -269,13 +265,20 @@ class Configuration {
       // Don't mutate release users provide through env or plugin config.
       return configRelease;
     }
-    final detectedRelease = _detectedRelease;
-    if (detectedRelease != null) return detectedRelease;
+    final app = _detectedApp;
+    if (app != null && !_versionConfigured) {
+      // Keep the detected version and build number apart, like the SDK, so a
+      // '+' in the version name survives a name or dist override.
+      var release = name;
+      if (app.version.isNotEmpty) release += '@${app.version}';
+      final dist = effectiveDist;
+      if (dist != null) release += '+$dist';
+      return release;
+    }
 
     var release = name;
 
-    // A build output may have no version name, like in the SDK.
-    if (!release.contains('@') && version.isNotEmpty) {
+    if (!release.contains('@')) {
       release += '@$version';
     }
 
@@ -297,7 +300,8 @@ class Configuration {
     if (dist?.isNotEmpty ?? false) {
       return dist!;
     }
-    if (_detectedRelease != null) return null;
+    final app = _detectedApp;
+    if (app != null && !_versionConfigured) return app.dist;
 
     if (version.contains('+')) {
       final values = version.split('+');
@@ -346,26 +350,23 @@ class Configuration {
   }
 
   void _applyDetectedRelease(AppMetadata app) {
-    final distConfigured = dist?.isNotEmpty ?? false;
-    _releaseDetected = true;
+    _detectedApp = app;
     if (!_nameConfigured) name = app.name;
-    if (!_versionConfigured) {
-      version = app.version;
-      if (!distConfigured) dist = app.dist;
-    }
-    if (!_nameConfigured && !_versionConfigured && !distConfigured) {
-      _detectedRelease = app.release;
-    }
+    if (!_versionConfigured) version = app.version;
   }
 
   void _logResolved(ConfigurationLog diagnostics) {
     final env = Platform.environment;
-    final detected = _releaseDetected ? 'build outputs' : null;
+    final detected = _detectedApp == null ? null : 'build outputs';
+    final distConfigured = dist?.isNotEmpty ?? false;
     final fallbackSources = <String, String>{
       'name': detected ?? 'pubspec.yaml',
       'version': detected ?? 'pubspec.yaml',
-      'release': _detectedRelease != null
-          ? detected!
+      'release': detected != null &&
+              !_nameConfigured &&
+              !_versionConfigured &&
+              !distConfigured
+          ? detected
           : 'derived from name and version',
       if (effectiveDist != null)
         'dist': _versionConfigured
