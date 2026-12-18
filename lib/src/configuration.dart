@@ -33,7 +33,8 @@ class Configuration {
   /// Whether to upload source maps, defaults to false
   late bool uploadSourceMaps;
 
-  /// Whether to upload source code, defaults to false
+  /// Whether to upload source code, defaults to false. Covers native sources
+  /// and, for Android, the Java/Kotlin sources (see [jvmSourcePaths]).
   late bool uploadSources;
 
   /// Wait for processing or not, defaults to false
@@ -110,6 +111,11 @@ class Configuration {
   /// Explicit path to the ProGuard/R8 mapping file. Optional. Defaults to every
   /// `mapping.txt` found under `<build_path>/app/outputs/mapping/`.
   late String? proguardMappingPath;
+
+  /// The Java/Kotlin source roots to bundle when [uploadSources] is set (the
+  /// folders that contain the package folders). Optional. Defaults to every
+  /// `android/app/src/<source set>/{java,kotlin}`.
+  late List<String> jvmSourcePaths;
 
   /// The URL prefix, defaults to null
   late String? urlPrefix;
@@ -242,6 +248,7 @@ class Configuration {
     uploadProguard = configValues.uploadProguard ?? true;
     proguardUuid = configValues.proguardUuid;
     proguardMappingPath = configValues.proguardMappingPath;
+    jvmSourcePaths = configValues.jvmSourcePaths ?? [];
 
     project = configValues.project; // or env. var. SENTRY_PROJECT
     org = configValues.org; // or env. var. SENTRY_ORG
@@ -403,6 +410,7 @@ class Configuration {
       'web_build_path': _webBuildPath,
       'symbols_path': symbolsFolder,
       'dart_symbol_map_path': dartSymbolMapPath,
+      'jvm_source_paths': jvmSourcePaths,
       'url_prefix': urlPrefix,
       'wait_for_processing': waitForProcessing,
       'commits': commits,

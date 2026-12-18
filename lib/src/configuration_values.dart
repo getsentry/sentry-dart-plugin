@@ -28,6 +28,7 @@ class ConfigurationValues {
   final bool? uploadProguard;
   final String? proguardUuid;
   final String? proguardMappingPath;
+  final List<String>? jvmSourcePaths;
   final String? commits;
   final bool? ignoreMissing;
   final bool? finalizeRelease;
@@ -60,6 +61,7 @@ class ConfigurationValues {
     this.uploadProguard,
     this.proguardUuid,
     this.proguardMappingPath,
+    this.jvmSourcePaths,
     this.commits,
     this.ignoreMissing,
     this.finalizeRelease,
@@ -129,6 +131,11 @@ class ConfigurationValues {
       uploadProguard: boolFromString(sentryArguments['upload_proguard']),
       proguardUuid: sentryArguments['proguard_uuid'],
       proguardMappingPath: sentryArguments['proguard_mapping_path'],
+      jvmSourcePaths: sentryArguments['jvm_source_paths']
+          ?.split(',')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList(),
       commits: sentryArguments['commits'],
       ignoreMissing: boolFromString(sentryArguments['ignore_missing']),
       finalizeRelease: boolFromString(sentryArguments['finalize_release']),
@@ -177,6 +184,7 @@ class ConfigurationValues {
       uploadProguard: configReader.getBool('upload_proguard'),
       proguardUuid: configReader.getString('proguard_uuid'),
       proguardMappingPath: configReader.getString('proguard_mapping_path'),
+      jvmSourcePaths: configReader.getList('jvm_source_paths'),
       commits: configReader.getString('commits'),
       ignoreMissing: configReader.getBool('ignore_missing'),
       finalizeRelease: configReader.getBool('finalize_release'),
@@ -287,6 +295,8 @@ class ConfigurationValues {
           env: platformEnv.proguardUuid, variable: 'SENTRY_PROGUARD_UUID'),
       proguardMappingPath: pick('proguard_mapping_path',
           args.proguardMappingPath, file.proguardMappingPath),
+      jvmSourcePaths:
+          pick('jvm_source_paths', args.jvmSourcePaths, file.jvmSourcePaths),
       commits: pick('commits', args.commits, file.commits),
       ignoreMissing:
           pick('ignore_missing', args.ignoreMissing, file.ignoreMissing),
