@@ -3,6 +3,8 @@ import 'package:file/memory.dart';
 import 'package:sentry_dart_plugin/src/configuration.dart';
 import 'package:sentry_dart_plugin/src/configuration_values.dart';
 import 'package:sentry_dart_plugin/src/utils/injector.dart';
+import 'package:sentry_dart_plugin/src/utils/log.dart';
+import 'package:sentry_dart_plugin/src/v4_notices.dart';
 import 'package:test/test.dart';
 
 import 'utils/config_file_type.dart';
@@ -295,6 +297,20 @@ void main() {
       );
 
       expect(sut.symbolsFolder, Configuration.defaultSymbolsFolder);
+    });
+
+    test('warns about SENTRY_LOG_LEVEL=off', () async {
+      final errors = StringBuffer();
+      await Log(output: StringBuffer(), diagnostics: errors).run(() async {
+        fixture.getSut(
+          platformEnvConfig: ConfigurationValues.fromPlatformEnvironment(
+              {'SENTRY_LOG_LEVEL': 'off'}),
+          argsConfig: ConfigurationValues(),
+          fileConfig:
+              ConfigurationValues(finalizeRelease: true, commits: 'auto'),
+        );
+      });
+      expect(errors.toString().trim().split('\n'), ['Warning: $v4LogLevelOff']);
     });
 
     for (final entry in {null: false, '': false, 'symbols': true}.entries) {

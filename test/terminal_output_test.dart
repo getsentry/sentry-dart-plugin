@@ -7,10 +7,12 @@ import 'package:process/process.dart';
 import 'package:sentry_dart_plugin/sentry_dart_plugin.dart';
 import 'package:sentry_dart_plugin/src/cli/setup.dart';
 import 'package:sentry_dart_plugin/src/utils/injector.dart';
+import 'package:sentry_dart_plugin/src/v4_notices.dart';
 import 'package:test/test.dart';
 
 import 'dart_symbol_map_uploader_test.dart' as child;
 import 'plugin_test.dart' show MockCLI;
+import 'utils/build_output_fixtures.dart';
 
 void main() {
   const hint =
@@ -43,6 +45,7 @@ sentry:
   upload_debug_symbols: false
   upload_source_maps: true
   commits: false
+  finalize_release: true
 ''');
     fs.file('build/web/app.js').createSync(recursive: true);
     processes = child.MockProcessManager();
@@ -94,6 +97,90 @@ sentry:
     expect(output.lines.last, 'Release finalized: demo@1.0.0');
   });
 
+  group('release from build outputs', () {
+    const mobile = ['upload_source_maps=false', 'upload_proguard=false'];
+
+    test('uses the release of the build outputs without a warning', () async {
+      BuildOutputFixtures(fs).appBundle(manifest: bundleManifest());
+      expect(await run(level: 'info', options: mobile), 0);
+      expect(output.lines,
+          contains('Sentry release com.example.shop@1.2.0+42 (org/project)'));
+      expect(
+          output.lines,
+          contains('Release detected from '
+              'build/app/outputs/bundle/release/app-release.aab.'));
+      expect(errors.lines, isEmpty);
+      expect(output.lines.last, 'Release finalized: com.example.shop@1.2.0+42');
+    });
+
+    test('warns once and keeps the previous release when outputs disagree',
+        () async {
+      final outputs = BuildOutputFixtures(fs);
+      outputs.appBundle(manifest: bundleManifest());
+      outputs.app(infoPlist: xmlInfoPlist(bundleId: 'com.example.shop.ios'));
+      expect(await run(options: mobile), 0);
+      expect(errors.lines, [
+        'Warning: Release not detected from the Android or iOS build outputs: '
+            'the build outputs report different releases: '
+            'com.example.shop@1.2.0+42 (build/app/outputs/bundle/release/app-release.aab), '
+            'com.example.shop.ios@1.2.0+42 (build/ios/iphoneos/Runner.app). '
+            "Using demo@1.0.0. To change it, set 'release' or SENTRY_RELEASE "
+            'to the release the app reports.'
+      ]);
+      expect(output.lines.first, 'Sentry release demo@1.0.0 (org/project)');
+      expect(output.lines.last, 'Release finalized with 1 warning: demo@1.0.0');
+    });
+
+    for (final hasOtherBuild in [false, true]) {
+      test(
+          'warns once for a Gradle APK without metadata '
+          '${hasOtherBuild ? "alongside a valid build" : "on its own"}',
+          () async {
+        if (hasOtherBuild) BuildOutputFixtures(fs).apk();
+        const apk =
+            'build/app/outputs/apk/staging/release/app-staging-release.apk';
+        fs.file(apk).createSync(recursive: true);
+
+        expect(await run(options: mobile), 0);
+        expect(errors.lines.single,
+            contains('$apk: not listed in output-metadata.json'));
+        expect(
+            output.lines.last, 'Release finalized with 1 warning: demo@1.0.0');
+      });
+    }
+
+    test('warns once and continues when build outputs cannot be listed',
+        () async {
+      final failing = MemoryFileSystem.test(opHandle: (context, operation) {
+        if (context.endsWith('app/outputs/apk') &&
+            operation == FileSystemOp.exists) {
+          throw const FileSystemException('Directory listing failed',
+              'build/app/outputs/apk', OSError('Permission denied', 13));
+        }
+      });
+      failing
+          .file('pubspec.yaml')
+          .writeAsStringSync(fs.file('pubspec.yaml').readAsStringSync());
+      injector.registerSingleton<FileSystem>(() => failing, override: true);
+      expect(await run(options: mobile), 0);
+      expect(errors.lines, [
+        'Warning: Release not detected from the Android or iOS build outputs: '
+            'build/app/outputs/apk: Permission denied. Using demo@1.0.0. '
+            "To change it, set 'release' or SENTRY_RELEASE to the release the "
+            'app reports.'
+      ]);
+      expect(output.lines.last, 'Release finalized with 1 warning: demo@1.0.0');
+    });
+
+    test('shows where the release comes from at debug level', () async {
+      BuildOutputFixtures(fs).app();
+      expect(await run(level: 'debug', options: mobile), 0);
+      expect(output.lines,
+          contains('  release = "com.example.shop@1.2.0+42" (build outputs)'));
+      expect(output.lines, contains('  dist = "42" (build outputs)'));
+    });
+  });
+
   for (final legacy in [false, true]) {
     test('describes a scripts-only bundle once (legacy: $legacy)', () async {
       fs.file('build/web/app.js').writeAsStringSync('console.log(42);');
@@ -127,13 +214,14 @@ sentry:
           contains(
               'Web scripts (build/web): uploaded. No source maps in the upload. '
               'For Flutter, rebuild with flutter build web --source-maps.'));
-      expect(errors.lines, hasLength(1));
+      expect(errors.lines, [
+        'Warning: $v4LegacyWebSymbolication',
+        legacy
+            ? 'Warning: No source map reference found for ~/site/app.js.'
+            : 'Warning: No source map reference found for build/web/app.js.',
+      ]);
       expect(
-          errors.lines.single,
-          legacy
-              ? 'Warning: No source map reference found for ~/site/app.js.'
-              : 'Warning: No source map reference found for build/web/app.js.');
-      expect(output.lines.last, 'Release finalized with 1 warning: demo@1.0.0');
+          output.lines.last, 'Release finalized with 2 warnings: demo@1.0.0');
     });
   }
 
@@ -168,6 +256,7 @@ sentry:
   project: project
   auth_token: fixture-secret
   commits: false
+  finalize_release: true
 ''');
     expect(await run(), 0);
     expect(
@@ -523,6 +612,7 @@ sentry:
   auth_token: fixture-secret
   symbols_path: ''
   commits: false
+  finalize_release: true
 ''');
     expect(await run(), 0);
     expect(errors.lines, isEmpty);
@@ -543,8 +633,9 @@ sentry:
 ''');
     expect(await run(level: 'verbose'), 2);
     expect(errors.lines, [
-      'Warning: Your config contains `upload_native_symbols` which is '
-          'deprecated. Consider switching to `upload_debug_symbols`.',
+      'Warning: `upload_native_symbols` is removed in v4. '
+          'Rename it to `upload_debug_symbols` (same value).',
+      'Warning: $v4FinalizeRelease',
       'Error: Invalid log_level. Use error, warn, info, debug, or trace.',
     ]);
   });
@@ -657,6 +748,242 @@ sentry:
     expect(output.lines, contains('  INFO    detail from sentry-cli'));
     expect(output.lines, contains('  Authorization: [REDACTED]'));
     expect(output.lines.join(), isNot(contains('abcdef')));
+  });
+
+  group('v4 notices', () {
+    const base = '''
+name: demo
+version: 1.0.0
+sentry:
+  org: org
+  project: project
+  auth_token: fixture-secret
+  upload_debug_symbols: false
+  upload_source_maps: true
+''';
+    const explicitRelease = '  finalize_release: true\n  commits: auto\n';
+    // For keys that upload_debug_symbols in base would otherwise shadow.
+    final bareBase = base.replaceFirst('  upload_debug_symbols: false\n', '');
+
+    String warning(String message) => 'Warning: $message';
+
+    final removedKeys = {
+      'upload_native_symbols':
+          v4RenamedKey('upload_native_symbols', 'upload_debug_symbols'),
+      'include_native_sources':
+          v4RenamedKey('include_native_sources', 'upload_sources'),
+      'legacy_web_symbolication': v4LegacyWebSymbolication,
+      'ignore_missing': v4IgnoreMissing,
+    };
+
+    for (final entry in removedKeys.entries) {
+      final key = entry.key;
+      test('warns about $key in pubspec.yaml', () async {
+        fs
+            .file('pubspec.yaml')
+            .writeAsStringSync('$bareBase$explicitRelease  $key: false\n');
+        expect(await run(), 0);
+        expect(errors.lines, [warning(entry.value)]);
+        expect(output.lines.last, contains('with 1 warning'));
+      });
+
+      test('warns about $key in sentry.properties', () async {
+        // pubspec.yaml wins over sentry.properties, so leave the key unset.
+        fs.file('pubspec.yaml').writeAsStringSync('$bareBase$explicitRelease');
+        fs.file('sentry.properties').writeAsStringSync('$key=false\n');
+        expect(await run(), 0);
+        expect(errors.lines, [warning(entry.value)]);
+      });
+
+      test('warns about $key in --sentry-define', () async {
+        fs.file('pubspec.yaml').writeAsStringSync('$base$explicitRelease');
+        expect(await run(options: ['$key=false']), 0);
+        expect(errors.lines, [warning(entry.value)]);
+      });
+    }
+
+    for (final alias in {
+      'upload_native_symbols': 'upload_debug_symbols',
+      'include_native_sources': 'upload_sources',
+    }.entries) {
+      final message =
+          warning(v4RenamedKey(alias.key, alias.value, replacementSet: true));
+
+      test(
+          'tells users to drop ${alias.key} when ${alias.value} is also '
+          'in --sentry-define', () async {
+        fs.file('pubspec.yaml').writeAsStringSync('$base$explicitRelease');
+        expect(await run(options: ['${alias.value}=false']), 0);
+        final commands = [...processes.commandLog];
+        processes.commandLog.clear();
+        expect(
+            await run(options: ['${alias.value}=false', '${alias.key}=true']),
+            0);
+        expect(errors.lines, [message]);
+        expect(processes.commandLog, commands);
+      });
+
+      test(
+          'tells users to drop ${alias.key} when ${alias.value} is also '
+          'in pubspec.yaml', () async {
+        final pubspec = '$bareBase$explicitRelease  ${alias.value}: false\n';
+        fs.file('pubspec.yaml').writeAsStringSync(pubspec);
+        expect(await run(), 0);
+        final commands = [...processes.commandLog];
+        processes.commandLog.clear();
+        fs
+            .file('pubspec.yaml')
+            .writeAsStringSync('$pubspec  ${alias.key}: true\n');
+        expect(await run(), 0);
+        expect(errors.lines, [message]);
+        expect(processes.commandLog, commands);
+      });
+    }
+
+    test('warns about removed keys whatever their value', () async {
+      fs.file('pubspec.yaml').writeAsStringSync('$base$explicitRelease');
+      expect(
+          await run(options: [
+            'legacy_web_symbolication=maybe',
+            'ignore_missing=',
+          ]),
+          0);
+      expect(errors.lines, [
+        warning(v4LegacyWebSymbolication),
+        warning(v4IgnoreMissing),
+      ]);
+    });
+
+    for (final entry in {
+      'pubspec.yaml': () => fs
+          .file('pubspec.yaml')
+          .writeAsStringSync('$base$explicitRelease  log_level: OFF\n'),
+      'sentry.properties': () {
+        fs.file('pubspec.yaml').writeAsStringSync('$base$explicitRelease');
+        fs.file('sentry.properties').writeAsStringSync('log_level=off\n');
+      },
+    }.entries) {
+      test('warns about log_level: off in ${entry.key} at that level',
+          () async {
+        entry.value();
+        expect(await run(), 0);
+        expect(errors.lines, [warning(v4LogLevelOff)]);
+      });
+    }
+
+    test('warns about log_level: off in --sentry-define at that level',
+        () async {
+      fs.file('pubspec.yaml').writeAsStringSync('$base$explicitRelease');
+      expect(await run(level: 'Off'), 0);
+      expect(errors.lines, [warning(v4LogLevelOff)]);
+    });
+
+    test('shows every v4 warning at log_level error', () async {
+      fs
+          .file('pubspec.yaml')
+          .writeAsStringSync('$bareBase  upload_native_symbols: false\n');
+      expect(await run(level: 'error'), 0);
+      expect(errors.lines, [
+        warning(v4RenamedKey('upload_native_symbols', 'upload_debug_symbols')),
+        warning(v4FinalizeRelease),
+      ]);
+    });
+
+    for (final commits in ['', 'auto', 'false']) {
+      test(
+          'warns about implicit finalization with commits ${commits.isEmpty ? 'unset' : commits}',
+          () async {
+        final config = commits.isEmpty ? base : '$base  commits: $commits\n';
+        fs.file('pubspec.yaml').writeAsStringSync(config);
+        expect(await run(), 0);
+        expect(errors.lines, [
+          'Warning: In v4, the plugin will no longer finalize releases by default. '
+              'Set `finalize_release: true` to keep finalizing releases at build time.',
+        ]);
+        expect(output.lines.last, contains('with 1 warning'));
+      });
+    }
+
+    for (final value in [true, false]) {
+      test('no notice for explicit finalize_release: $value with commits unset',
+          () async {
+        fs
+            .file('pubspec.yaml')
+            .writeAsStringSync('$base  finalize_release: $value\n');
+        expect(await run(), 0);
+        expect(errors.lines, isEmpty);
+      });
+    }
+
+    test('respects finalize_release from sentry.properties', () async {
+      fs.file('pubspec.yaml').writeAsStringSync(base);
+      fs
+          .file('sentry.properties')
+          .writeAsStringSync('finalize_release=false\n');
+      expect(await run(), 0);
+      expect(errors.lines, isEmpty);
+    });
+
+    test('respects finalize_release from --sentry-define', () async {
+      fs.file('pubspec.yaml').writeAsStringSync(base);
+      expect(await run(options: ['finalize_release=true']), 0);
+      expect(errors.lines, isEmpty);
+    });
+
+    test('leaves the exit code and commands unchanged', () async {
+      // The exit code followed by every sentry-cli command that ran.
+      Future<List<Object>> commandsFor(String pubspec,
+          {List<String> options = const []}) async {
+        processes.commandLog.clear();
+        errors.lines.clear();
+        fs.file('pubspec.yaml').writeAsStringSync(pubspec);
+        final code = await run(options: options);
+        return [code, ...processes.commandLog];
+      }
+
+      final warned = await commandsFor('''
+name: demo
+version: 1.0.0
+sentry:
+  org: org
+  project: project
+  auth_token: fixture-secret
+  upload_native_symbols: false
+  include_native_sources: true
+  upload_source_maps: true
+  legacy_web_symbolication: false
+  ignore_missing: false
+''', options: ['upload_native_symbols=false']);
+      expect(errors.lines, hasLength(6));
+      final quiet = await commandsFor('''
+name: demo
+version: 1.0.0
+sentry:
+  org: org
+  project: project
+  auth_token: fixture-secret
+  upload_debug_symbols: false
+  upload_sources: true
+  upload_source_maps: true
+  finalize_release: true
+  commits: auto
+''', options: ['upload_debug_symbols=false']);
+      expect(errors.lines, isEmpty);
+      expect(warned, quiet);
+      expect(warned.first, 0);
+      expect(warned.join('\n'), contains('set-commits'));
+      expect(warned.join('\n'), contains('finalize'));
+    });
+
+    test('passes log_level: off to Sentry CLI as error', () async {
+      fs.file('pubspec.yaml').writeAsStringSync('$base$explicitRelease');
+      expect(await run(level: 'off'), 0);
+      final cliCommands = processes.commandLog
+          .where((command) => command.contains('--log-level'));
+      expect(cliCommands, hasLength(5));
+      expect(cliCommands, everyElement(contains('--log-level error')));
+      expect(errors.lines, [warning(v4LogLevelOff)]);
+    });
   });
 }
 

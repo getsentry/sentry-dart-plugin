@@ -1,8 +1,13 @@
 import '../configuration.dart';
 
 extension SentryCliArgs on Configuration {
+  /// The `--log-level` value for Sentry CLI. v4 rejects `off`, so it gets
+  /// `error`, its quietest level.
+  String? get cliLogLevel =>
+      logLevel?.toLowerCase() == 'off' ? 'error' : logLevel;
+
   List<String> logLevelArgs() => [
-        if (logLevel != null) ...['--log-level', logLevel!],
+        if (cliLogLevel != null) ...['--log-level', cliLogLevel!],
       ];
 
   List<String> orgProjectArgs() => [

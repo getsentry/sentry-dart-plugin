@@ -366,11 +366,6 @@ class SentryDartPlugin {
       params.add(_configuration.commits);
     }
 
-    if (_configuration.ignoreMissing) {
-      Log.current.warn(
-          'ignore_missing has no effect: Sentry CLI v4 dropped --ignore-missing.');
-    }
-
     var noCommits = false;
     await _executeAndLog('Associate commits with $release', params,
         onStdoutLine: (line) {

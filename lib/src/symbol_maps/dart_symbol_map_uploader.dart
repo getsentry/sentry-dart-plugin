@@ -59,7 +59,7 @@ class DartSymbolMapUploader {
         final lookup = await _fetchDebugId(
           processManager: processManager,
           cliPath: cliPath,
-          logLevel: config.logLevel,
+          logLevel: config.cliLogLevel,
           debugFilePath: debugFilePath,
         );
         final debugId = lookup.id;
