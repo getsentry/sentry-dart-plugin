@@ -10,35 +10,50 @@ on:
 jobs:
   integration-test:
     name: ${{ matrix.target }}
-    runs-on: ${{ matrix.host }}-latest
+    runs-on: ${{ matrix.host }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - host: macos
+          # macOS is pinned because the Xcode version selected below only exists
+          # on the macos-15 image; macos-latest now points at macOS 26.
+          - host: macos-15
             target: macos
-          - host: macos
+          - host: macos-15
             target: macos-framework
-          - host: macos
+          - host: macos-15
             target: ios
-          - host: macos
+          - host: macos-15
             target: ios-framework
-          - host: macos
+          - host: macos-15
             target: ipa
-          - host: ubuntu
+          - host: ubuntu-latest
             target: linux
-          - host: ubuntu
+          - host: ubuntu-latest
             target: web
-          - host: ubuntu
+          - host: ubuntu-latest
+            target: web-legacy
+          - host: ubuntu-latest
             target: apk
-          - host: ubuntu
+          - host: ubuntu-latest
+            target: apk-flavor
+          - host: ubuntu-latest
+            target: apk-split-per-abi
+          - host: ubuntu-latest
             target: appbundle
-          - host: windows
+          - host: windows-latest
             target: windows
     env:
       TEST_PLATFORM: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+
+      # flutter-action extracts the SDK with unzip, which Windows runner images
+      # no longer ship since 20261207 (actions/runner-images#15504).
+      - name: Install unzip
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install unzip --version 6.0.0.20250209 -y --no-progress
 
       - uses: subosito/flutter-action@f2c4f6686ca8e8d6e6d0f28410eeef506ed66aff #2.18.0
 
