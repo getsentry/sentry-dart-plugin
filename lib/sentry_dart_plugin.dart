@@ -14,7 +14,6 @@ import 'src/symbol_maps/dart_symbol_map.dart';
 import 'src/utils/injector.dart';
 import 'src/utils/log.dart';
 import 'src/utils/sentry_cli_args.dart';
-import 'src/utils/extensions.dart';
 import 'src/utils/source_map_warnings.dart';
 
 /// Class responsible to load the configurations and upload the
@@ -300,29 +299,54 @@ class SentryDartPlugin {
   }
 
   Future<Set<String>> _enumerateSymbolFiles() async {
-    final result = <String>{};
     final fs = injector.get<FileSystem>();
+    final visited = <String>{};
+    final activeRoots = [await fs.currentDirectory.resolveSymbolicLinks()];
+    final matches = <String, String>{};
 
-    if (_configuration.symbolsFolder.isNotEmpty) {
-      final symbolsRootDir = fs.directory(_configuration.symbolsFolder);
-      if (await symbolsRootDir.exists()) {
-        await for (final entry in symbolsRootDir.find(symbolFileRegexp)) {
-          result.add(entry.path);
+    // Keep the configured path for sentry-cli, but deduplicate by real path.
+    Future<void> scan(String root, String alias) async {
+      if (!visited.add(root)) return;
+      activeRoots.add(root);
+      final entries =
+          fs.directory(root).list(recursive: true, followLinks: false);
+      await for (final entry in entries) {
+        if (entry is! Link && !symbolFileRegexp.hasMatch(entry.path)) continue;
+        final path =
+            fs.path.join(alias, fs.path.relative(entry.path, from: root));
+        var target = entry.path;
+        if (entry is Link) {
+          final type = await fs.type(entry.path);
+          if (type == FileSystemEntityType.notFound) continue;
+          target = await entry.resolveSymbolicLinks();
+          if (type == FileSystemEntityType.directory) {
+            // A link can lead back to the workspace, even through another link.
+            if (activeRoots.any((dir) =>
+                fs.path.equals(target, dir) || fs.path.isWithin(target, dir))) {
+              continue;
+            }
+            // The recursive listing already covers descendants.
+            if (!fs.path.isWithin(root, target)) await scan(target, path);
+          }
+        }
+        if (symbolFileRegexp.hasMatch(path)) {
+          matches.putIfAbsent(target, () => path);
         }
       }
+      activeRoots.removeLast();
     }
 
-    // for backward compatibility, also check the build dir if it has been
-    // configured with a different path.
-    if (_configuration.buildFilesFolder != _configuration.symbolsFolder) {
-      final symbolsRootDir = fs.directory(_configuration.buildFilesFolder);
-      if (await symbolsRootDir.exists()) {
-        await for (final entry in symbolsRootDir.find(symbolFileRegexp)) {
-          result.add(entry.path);
-        }
+    // Also search the build directory for backwards compatibility.
+    for (final path in {
+      _configuration.symbolsFolder,
+      _configuration.buildFilesFolder
+    }) {
+      final directory = fs.directory(path);
+      if (path.isNotEmpty && await directory.exists()) {
+        await scan(await directory.resolveSymbolicLinks(), path);
       }
     }
-    return result;
+    return matches.values.toSet();
   }
 
   /// Upload Dart symbol map(s) if configured.
