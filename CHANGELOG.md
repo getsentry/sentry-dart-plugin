@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.8.0
+
+### Features
+
+- Warn about options removed or changed in v4 by @sentry-junior in [#454](https://github.com/getsentry/sentry-dart-plugin/pull/454)
+- Auto-detect the Dart obfuscation map by @buenaflor with @sentry-junior in [#453](https://github.com/getsentry/sentry-dart-plugin/pull/453)
+
+### Fixes
+
+- Keep the Dart obfuscation map unchanged during upload by @buenaflor with @sentry-junior in [#456](https://github.com/getsentry/sentry-dart-plugin/pull/456)
+
+### Internal Changes
+
+- Add AGENTS.md for coding agents by @buenaflor with @sentry-junior in [#458](https://github.com/getsentry/sentry-dart-plugin/pull/458)
+
 ## 3.7.0
 
 ### Features
