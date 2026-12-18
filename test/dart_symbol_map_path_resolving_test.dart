@@ -289,8 +289,7 @@ void main() {
           symbolsPath: 'out/android', dartSymbolMapPath: 'maps/explicit.json');
 
       expect(mapUploads(), [
-        endsWith('/proj/maps/explicit.json '
-            '/proj/out/android/app.android-arm64.symbols'),
+        allOf(contains('--debug-id '), endsWith(' /proj/maps/explicit.json')),
       ]);
       expect(fixture.output.toString(), isNot(contains('Auto-detected')));
     });
@@ -381,7 +380,7 @@ void main() {
 
     test('uploads the contents of the auto-detected map', () async {
       writeMap('build/app/obfuscation.map.json', ['MaterialApp', 'ex']);
-      final debugFile = fs.file(inTemp('out/android/app.android-arm64.symbols'))
+      fs.file(inTemp('out/android/app.android-arm64.symbols'))
         ..createSync(recursive: true)
         ..writeAsStringSync('fake');
       final uploads = <List<Object>>[];
@@ -389,15 +388,17 @@ void main() {
         ..handleStart = (args) async {
           if (args.contains('dart-symbol-map')) {
             // Read the map the CLI receives while the upload runs.
-            final mapPath = args[args.length - 2] as String;
-            uploads.add(
-                [jsonDecode(io.File(mapPath).readAsStringSync()), args.last]);
+            final mapPath = args.last as String;
+            uploads.add([
+              jsonDecode(io.File(mapPath).readAsStringSync()),
+              args[args.indexOf('--debug-id') + 1],
+            ]);
             return MockProcess(0);
           }
           return MockProcess(0,
               stdoutText: jsonEncode({
-                'variants': [
-                  {'debug_id': 'debug-id-arm64'}
+                'objects': [
+                  {'debugId': 'debug-id-arm64'}
                 ]
               }));
         };
@@ -409,7 +410,7 @@ void main() {
       expect(uploads, [
         [
           ['SENTRY_DEBUG_ID_MARKER', 'debug-id-arm64', 'MaterialApp', 'ex'],
-          fs.path.normalize(debugFile.absolute.path),
+          'debug-id-arm64',
         ],
       ]);
     });
