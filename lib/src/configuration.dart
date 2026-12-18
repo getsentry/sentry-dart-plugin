@@ -8,12 +8,17 @@ import 'package:system_info2/system_info2.dart';
 import 'cli/host_platform.dart';
 import 'cli/setup.dart';
 import 'configuration_values.dart';
+import 'configuration_log.dart';
+import 'release_detection/app_metadata.dart';
+import 'release_detection/release_detector.dart';
 import 'utils/config-reader/config_reader.dart';
-import 'utils/extensions.dart';
 import 'utils/injector.dart';
 import 'utils/log.dart';
+import 'v4_notices.dart';
 
 class Configuration {
+  static const String defaultSymbolsFolder = '.';
+
   late final FileSystem _fs = injector.get<FileSystem>();
 
   /// The Build folder, defaults `build`.
@@ -21,6 +26,9 @@ class Configuration {
 
   /// Whether to upload debug symbols, defaults to true
   late bool uploadDebugSymbols;
+
+  /// Missing symbols warrant a warning when the build requested them explicitly.
+  late bool debugSymbolsRequested;
 
   /// Whether to upload source maps, defaults to false
   late bool uploadSourceMaps;
@@ -43,7 +51,7 @@ class Configuration {
   /// The url, or set via env. var. SENTRY_URL
   late String? url;
 
-  // The log level (trace, debug, info, warn, error), defaults to warn, or set env. var. SENTRY_LOG_LEVEL
+  /// Null selects the plugin summary and leaves sentry-cli at its default.
   late String? logLevel;
 
   // the Sentry CLI path, defaults to the assets folder
@@ -66,15 +74,42 @@ class Configuration {
   /// The Apps name, defaults to [name] from pubspec
   late String name;
 
+  bool _nameConfigured = false;
+  bool _versionConfigured = false;
+
+  /// The app identity read from the Android or iOS build outputs, which
+  /// replaces the `pubspec.yaml` defaults.
+  AppMetadata? _detectedApp;
+
   /// the Web Build folder, defaults to `web`.
   /// Relative to the [buildFilesFolder] so the default resolves to `build/web`.
   late String webBuildFilesFolder;
+  late String _webBuildPath;
 
   /// The directory passed to `--split-debug-info`, defaults to '.'
   late String symbolsFolder;
 
+  /// Whether `symbols_path` was set, rather than left at
+  /// [defaultSymbolsFolder].
+  bool symbolsPathIsExplicit = false;
+
   /// Explicit path to the Dart obfuscation map file. Optional.
   late String? dartSymbolMapPath;
+
+  /// Whether to upload the Android ProGuard/R8 mapping files, defaults to true.
+  /// Each one is uploaded under the UUID of its R8 map ID (`# pg_map_id`).
+  late bool uploadProguard;
+
+  /// A UUID to upload the ProGuard/R8 mapping under instead of the one derived
+  /// from its R8 map ID, or set via env. var. SENTRY_PROGUARD_UUID. Optional.
+  /// It must match the UUID the app reports at runtime
+  /// (`SentryFlutterOptions.proguardUuid`), so it has to be chosen before the
+  /// build.
+  late String? proguardUuid;
+
+  /// Explicit path to the ProGuard/R8 mapping file. Optional. Defaults to every
+  /// `mapping.txt` found under `<build_path>/app/outputs/mapping/`.
+  late String? proguardMappingPath;
 
   /// The URL prefix, defaults to null
   late String? urlPrefix;
@@ -90,6 +125,11 @@ class Configuration {
   /// There are scenarios in which your repositories may be missing commits previously used in the release.
   /// https://docs.sentry.io/product/cli/releases/#dealing-with-missing-commits
   late bool ignoreMissing;
+
+  /// Whether to finalize the release after the other steps, defaults to true.
+  /// Set to `false` to finalize the release yourself, for example when the
+  /// build goes live rather than when it is built.
+  late bool finalizeRelease;
 
   /// The directory where the sentry-cli binary is downloaded to. Defaults to
   /// `.dart_tool/pub/bin/sentry_dart_plugin`.
@@ -109,55 +149,99 @@ class Configuration {
   /// Whether to use legacy web symbolication. Defaults to `false`.
   late bool legacyWebSymbolication;
 
+  /// Glob patterns for web source paths to ignore during source map upload.
+  /// Defaults to an empty list (no paths ignored).
+  late List<String> ignoreWebSourcePaths;
+
   /// Loads the configuration values
   Future<void> getConfigValues(List<String> cliArguments) async {
-    const taskName = 'reading config values';
-    Log.startingTask(taskName);
-
+    final diagnostics = ConfigurationLog();
+    final pubspec = ConfigReader.getPubspec();
     loadConfig(
+      pubspec: pubspec,
+      diagnostics: diagnostics,
       argsConfig: ConfigurationValues.fromArguments(cliArguments),
-      fileConfig: ConfigurationValues.fromReader(ConfigReader()),
+      fileConfig: ConfigurationValues.fromReader(
+          ConfigReader(pubspec: pubspec, sources: diagnostics.fileSources)),
       platformEnvConfig: ConfigurationValues.fromPlatformEnvironment(
         Platform.environment,
       ),
     );
 
+    Log.current.configure(
+        logLevel, authToken ?? Platform.environment['SENTRY_AUTH_TOKEN']);
+    await detectRelease();
+    if (Log.current.verbose) _logResolved(diagnostics);
     await _findAndSetCliPath();
-
-    Log.taskCompleted(taskName);
   }
 
   void loadConfig({
     required ConfigurationValues argsConfig,
     required ConfigurationValues fileConfig,
     required ConfigurationValues platformEnvConfig,
+    ConfigurationLog? diagnostics,
+    Map<dynamic, dynamic>? pubspec,
   }) {
-    final pubspec = ConfigReader.getPubspec();
+    pubspec ??= ConfigReader.getPubspec();
 
     final configValues = ConfigurationValues.merged(
+      diagnostics: diagnostics,
       args: argsConfig,
       file: fileConfig,
       platformEnv: platformEnvConfig,
     );
 
+    if (fileConfig.name == null &&
+        argsConfig.name != null &&
+        pubspec['name'] != null) {
+      diagnostics?.override('name', argsConfig.name!, '--sentry-define',
+          pubspec['name'], 'pubspec.yaml');
+    }
+    if (fileConfig.version == null &&
+        argsConfig.version != null &&
+        pubspec['version'] != null) {
+      diagnostics?.override('version', argsConfig.version!, '--sentry-define',
+          pubspec['version'], 'pubspec.yaml');
+    }
+    if (configValues.logLevel?.toLowerCase() == 'off') {
+      Log.current.warnAlways(v4LogLevelOff);
+    }
+    if (configValues.finalizeRelease == null) {
+      Log.current.warnAlways(v4FinalizeRelease);
+    }
+
     release = configValues.release;
     dist = configValues.dist;
     version = configValues.version ?? pubspec['version'].toString();
     name = configValues.name ?? pubspec['name'].toString();
+    _nameConfigured = configValues.name != null;
+    _versionConfigured = configValues.version != null;
+    _detectedApp = null;
     uploadDebugSymbols = configValues.uploadDebugSymbols ?? true;
+    debugSymbolsRequested = configValues.uploadDebugSymbols == true ||
+        (configValues.symbolsPath?.isNotEmpty ?? false);
     uploadSourceMaps = configValues.uploadSourceMaps ?? false;
     uploadSources = configValues.uploadSources ?? false;
     commits = configValues.commits ?? 'auto';
     ignoreMissing = configValues.ignoreMissing ?? false;
+    finalizeRelease = configValues.finalizeRelease ?? true;
 
     buildFilesFolder = configValues.buildPath ?? 'build';
     // uploading JS and Map files need to have the correct folder structure
     // otherwise symbolication fails, the default path for the web build folder is web
     // but can be customized so making it flexible.
-    final webBuildPath = configValues.webBuildPath ?? 'web';
-    webBuildFilesFolder = _fs.path.join(buildFilesFolder, webBuildPath);
-    symbolsFolder = configValues.symbolsPath ?? '.';
+    _webBuildPath = configValues.webBuildPath ?? 'web';
+    webBuildFilesFolder = _fs.path.join(buildFilesFolder, _webBuildPath);
+    final symbolsPath = configValues.symbolsPath;
+    if (symbolsPath?.isEmpty == true) {
+      diagnostics?.selected('symbols_path', 'default');
+    }
+    symbolsPathIsExplicit = symbolsPath != null && symbolsPath.isNotEmpty;
+    symbolsFolder = symbolsPathIsExplicit ? symbolsPath! : defaultSymbolsFolder;
     dartSymbolMapPath = configValues.dartSymbolMapPath;
+    uploadProguard = configValues.uploadProguard ?? true;
+    proguardUuid = configValues.proguardUuid;
+    proguardMappingPath = configValues.proguardMappingPath;
 
     project = configValues.project; // or env. var. SENTRY_PROJECT
     org = configValues.org; // or env. var. SENTRY_ORG
@@ -172,29 +256,186 @@ class Configuration {
         'https://downloads.sentry-cdn.com/sentry-cli';
     sentryCliVersion = configValues.sentryCliVersion;
     legacyWebSymbolication = configValues.legacyWebSymbolication ?? false;
+    ignoreWebSourcePaths = configValues.ignoreWebSourcePaths ?? [];
+  }
+
+  String get effectiveRelease {
+    final configRelease = this.release ?? "";
+    if (configRelease.isNotEmpty) {
+      // Don't mutate release users provide through env or plugin config.
+      return configRelease;
+    }
+    final app = _detectedApp;
+    if (app != null && !_versionConfigured) {
+      // Keep the detected version and build number apart, like the SDK, so a
+      // '+' in the version name survives a name or dist override.
+      var release = name;
+      if (app.version.isNotEmpty) release += '@${app.version}';
+      final dist = effectiveDist;
+      if (dist != null) release += '+$dist';
+      return release;
+    }
+
+    var release = name;
+
+    if (!release.contains('@')) {
+      release += '@$version';
+    }
+
+    final dist = effectiveDist;
+    if ((dist?.isNotEmpty ?? false)) {
+      if (!release.contains('+')) {
+        release += '+${dist!}';
+      } else {
+        final values = release.split('+');
+        if (values.length == 2) {
+          release = '${values.first}+${dist!}';
+        }
+      }
+    }
+    return release;
+  }
+
+  String? get effectiveDist {
+    if (dist?.isNotEmpty ?? false) {
+      return dist!;
+    }
+    final app = _detectedApp;
+    if (app != null && !_versionConfigured) return app.dist;
+
+    if (version.contains('+')) {
+      final values = version.split('+');
+      return values.last;
+    }
+    return null;
+  }
+
+  /// Uses the release and dist of the Android or iOS build outputs under
+  /// [buildFilesFolder] instead of the `pubspec.yaml` defaults, so that they
+  /// match what sentry_flutter reports. Configured values keep precedence.
+  ///
+  /// When the outputs can't be read or disagree, keeps the previous defaults
+  /// and warns once.
+  Future<void> detectRelease() async {
+    if ((release?.isNotEmpty ?? false) ||
+        (_nameConfigured && _versionConfigured)) {
+      return;
+    }
+    final fs = injector.get<FileSystem>();
+    final detection = await detectReleaseFromBuildOutputs(fs, buildFilesFolder);
+    if (!detection.found) {
+      Log.current.debug('No Android or iOS build outputs in $buildFilesFolder '
+          'to read the release from.');
+      return;
+    }
+    const hint = "set 'release' or SENTRY_RELEASE to the release the app "
+        'reports.';
+    if (uploadSourceMaps && await fs.directory(webBuildFilesFolder).exists()) {
+      // The web SDK reports the pubspec.yaml name, not an application ID.
+      Log.current.warn('Found Android or iOS build outputs in '
+          '$buildFilesFolder, but web source maps from $webBuildFilesFolder '
+          'are uploaded to the same release, so it stays $effectiveRelease. '
+          'Run the plugin separately for web and mobile builds, or $hint');
+      return;
+    }
+    final app = detection.app;
+    if (app == null) {
+      Log.current.warn('Release not detected from the Android or iOS build '
+          'outputs: ${detection.problem}. Using $effectiveRelease. To change '
+          'it, $hint');
+      return;
+    }
+    _applyDetectedRelease(app);
+    Log.current.info('Release detected from ${detection.sources.join(', ')}.');
+  }
+
+  void _applyDetectedRelease(AppMetadata app) {
+    _detectedApp = app;
+    if (!_nameConfigured) name = app.name;
+    if (!_versionConfigured) version = app.version;
+  }
+
+  void _logResolved(ConfigurationLog diagnostics) {
+    final env = Platform.environment;
+    final detected = _detectedApp == null ? null : 'build outputs';
+    final distConfigured = dist?.isNotEmpty ?? false;
+    final fallbackSources = <String, String>{
+      'name': detected ?? 'pubspec.yaml',
+      'version': detected ?? 'pubspec.yaml',
+      'release': detected != null &&
+              !_nameConfigured &&
+              !_versionConfigured &&
+              !distConfigured
+          ? detected
+          : 'derived from name and version',
+      if (effectiveDist != null)
+        'dist': _versionConfigured
+            ? 'derived from version'
+            : detected ?? 'derived from version',
+    };
+    Object? cliSetting(String key, String? configured, String variable) {
+      if (configured != null) return configured;
+      if (env[variable] != null) {
+        fallbackSources[key] = 'env $variable';
+      }
+      return env[variable];
+    }
+
+    if (release?.isEmpty == true) {
+      diagnostics.selected('release', fallbackSources['release']!);
+    }
+    if (dist?.isEmpty == true) {
+      diagnostics.selected('dist', fallbackSources['dist'] ?? 'default');
+    }
+    diagnostics.show({
+      'name': name,
+      'version': version,
+      'release': effectiveRelease,
+      'dist': effectiveDist,
+      'org': cliSetting('org', org, 'SENTRY_ORG'),
+      'project': cliSetting('project', project, 'SENTRY_PROJECT'),
+      'auth_token': cliSetting('auth_token', authToken, 'SENTRY_AUTH_TOKEN'),
+      'url': cliSetting('url', url, 'SENTRY_URL'),
+      'upload_debug_symbols': uploadDebugSymbols,
+      'upload_source_maps': uploadSourceMaps,
+      'upload_sources': uploadSources,
+      'build_path': buildFilesFolder,
+      'web_build_path': _webBuildPath,
+      'symbols_path': symbolsFolder,
+      'dart_symbol_map_path': dartSymbolMapPath,
+      'url_prefix': urlPrefix,
+      'wait_for_processing': waitForProcessing,
+      'commits': commits,
+      'ignore_missing': ignoreMissing,
+      'finalize_release': finalizeRelease,
+      'log_level': logLevel,
+      'bin_dir': binDir,
+      'bin_path': binPath,
+      'sentry_cli_cdn_url': sentryCliCdnUrl,
+      'sentry_cli_version': sentryCliVersion,
+      'legacy_web_symbolication': legacyWebSymbolication,
+      'ignore_web_source_paths': ignoreWebSourcePaths,
+    }, fallbackSources);
   }
 
   /// Validates the configuration values and log an error if required fields
   /// are missing
   bool validateConfigValues() {
-    const taskName = 'validating config values';
-    Log.startingTask(taskName);
-
     final environments = Platform.environment;
 
     var successful = true;
-    if (project.isNull && environments['SENTRY_PROJECT'].isNull) {
-      Log.error(
+    if ((project ?? environments['SENTRY_PROJECT'] ?? '').trim().isEmpty) {
+      Log.current.error(
           'Project is empty, check \'project\' at pubspec.yaml or SENTRY_PROJECT env. var.');
       successful = false;
     }
-    if (org.isNull && environments['SENTRY_ORG'].isNull) {
-      Log.error(
+    if ((org ?? environments['SENTRY_ORG'] ?? '').trim().isEmpty) {
+      Log.current.error(
           'Organization is empty, check \'org\' at pubspec.yaml or SENTRY_ORG env. var.');
       successful = false;
     }
-    if (authToken.isNull && environments['SENTRY_AUTH_TOKEN'].isNull) {
-      Log.error(
+    if ((authToken ?? environments['SENTRY_AUTH_TOKEN'] ?? '').trim().isEmpty) {
+      Log.current.error(
           'Auth Token is empty, check \'auth_token\' at pubspec.yaml or SENTRY_AUTH_TOKEN env. var.');
       successful = false;
     }
@@ -202,14 +443,11 @@ class Configuration {
     try {
       injector.get<ProcessManager>().runSync([cliPath!, 'help']);
     } on Exception catch (exception) {
-      Log.error(
+      Log.current.error(
           'sentry-cli is not available, please follow https://docs.sentry.io/product/cli/installation/ \n$exception');
       successful = false;
     }
 
-    if (successful) {
-      Log.taskCompleted(taskName);
-    }
     return successful;
   }
 
@@ -222,18 +460,20 @@ class Configuration {
             .get<CLISetup>()
             .check(platform, binPath, sentryCliCdnUrl, sentryCliVersion);
       } else {
-        Log.warn('Host platform not supported. Cannot verify Sentry CLI.');
+        Log.current
+            .warn('Host platform not supported. Cannot verify Sentry CLI.');
       }
       cliPath = binPath;
-      Log.info("Using Sentry CLI at path '$cliPath'");
+      Log.current.debug("Using Sentry CLI at path '$cliPath'");
     } else {
       try {
         cliPath = await _downloadSentryCli(platform);
       } catch (e) {
-        Log.error("Failed to download Sentry CLI: $e");
+        Log.current.warn(
+            'Failed to download sentry-cli. Trying the installed binary. $e');
 
         cliPath = _getPreInstalledCli();
-        Log.info('Trying to fallback to Sentry CLI at path: $cliPath');
+        Log.current.debug('Trying to fallback to Sentry CLI at path: $cliPath');
       }
     }
   }

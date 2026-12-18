@@ -7,9 +7,23 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
+import 'package:sentry_dart_plugin/src/proguard/proguard_mapping.dart';
 import 'package:test/test.dart';
 
 const appName = 'testapp';
+// Passed to `flutter build` for Android and iOS apps, so that the detected
+// release differs from the one derived from pubspec.yaml.
+const buildName = '2.3.4';
+const buildNumber = '56';
+const _mobileTargets = [
+  'apk',
+  'apk-flavor',
+  'apk-split-per-abi',
+  'appbundle',
+  'ios',
+  'ipa',
+];
+const _serverReadyLine = 'INTEGRATION_SERVER_READY';
 late final String serverUri;
 
 // Platforms to be tested are either coming from the CI env var or
@@ -18,6 +32,8 @@ final testPlatforms = Platform.environment.containsKey('TEST_PLATFORM')
     ? [Platform.environment['TEST_PLATFORM']!]
     : [
         'apk',
+        'apk-flavor',
+        'apk-split-per-abi',
         'appbundle',
         if (Platform.isMacOS) 'macos',
         if (Platform.isMacOS) 'macos-framework',
@@ -46,11 +62,15 @@ void main() async {
     // Also, we collect the output so that we can check it in tests.
     // Note: we're using the python dummy sever because it was already available.
     // If we wanted, we could do all this in plain dart in the future.
-    testServer = await Process.start('python3', ['test-server.py', serverUri],
-        workingDirectory: '${repoRootDir.path}/test');
+    testServer = await Process.start(
+      'python3',
+      ['-u', 'test-server.py', serverUri],
+      workingDirectory: '${repoRootDir.path}/test',
+    );
 
     // capture & forward streams
     final collector = _ProcessStreamCollector(testServer);
+    await _waitForServerReady(testServer.exitCode, collector);
 
     stopServer = () async {
       await http.get(Uri.parse('$serverUri/STOP'));
@@ -62,6 +82,13 @@ void main() async {
       return serverOutput;
     };
   });
+
+  // `<method> <release>` of each server request that names a release.
+  releaseRequests(Iterable<String> serverOutput) => serverOutput
+      .skipWhile((v) => v != 'Release requests:')
+      .skip(1)
+      .takeWhile((v) => v != 'Upload stats:')
+      .map((v) => v.trim());
 
   uploadedDebugSymbols(Iterable<String> serverOutput) =>
       Map.fromEntries(serverOutput
@@ -85,8 +112,47 @@ void main() async {
       final serverOutput = await stopServer();
       final debugSymbols = uploadedDebugSymbols(serverOutput).keys;
 
+      // The release that sentry_flutter reports for this build.
+      final String release;
       switch (platform) {
         case 'apk':
+        case 'appbundle':
+        case 'ios':
+        case 'ipa':
+          release = 'com.example.$appName@$buildName+$buildNumber';
+          break;
+        case 'apk-flavor':
+          release = 'com.example.$appName.staging@$buildName+$buildNumber';
+          break;
+        default:
+          // Split APKs report one version code per ABI, so the plugin keeps
+          // the pubspec.yaml release. Other platforms are not detected.
+          release = '$appName@1.0.0';
+      }
+      expect(pluginOutput,
+          contains('Sentry release $release (sentry-sdks/sentry-dart-plugin)'));
+      // Creation, finalization and every other request for a release.
+      final requests = releaseRequests(serverOutput);
+      expect(requests, containsAll(['POST $release', 'PUT $release']));
+      expect(requests, everyElement(endsWith(' $release')));
+      if (release.endsWith('+$buildNumber')) {
+        expect(
+            pluginOutput, contains('  dist = "$buildNumber" (build outputs)'));
+      }
+      if (platform == 'apk-split-per-abi') {
+        final warning = pluginOutput.singleWhere((line) => line.contains(
+            'Release not detected from the Android or iOS build outputs'));
+        expect(warning, contains('report different releases'));
+        // abiCode * 1000 + build number for armeabi-v7a, arm64-v8a, x86_64
+        for (final code in ['1056', '2056', '4056']) {
+          expect(warning, contains('com.example.$appName@$buildName+$code'));
+        }
+      }
+
+      switch (platform) {
+        case 'apk':
+        case 'apk-flavor':
+        case 'apk-split-per-abi':
         case 'appbundle':
           expect(
               debugSymbols,
@@ -97,6 +163,17 @@ void main() async {
                 'libflutter.so'
               ]));
           expect(debugSymbols, anyElement(matches(RegExp('^(lib)?app.so\$'))));
+          // Release builds are minified by R8, so the mapping must be found
+          // and uploaded under the UUID of the R8 map ID in its header.
+          final variant =
+              platform == 'apk-flavor' ? 'stagingRelease' : 'release';
+          final mapping = File(
+              '${appDir.path}/build/app/outputs/mapping/$variant/mapping.txt');
+          final mapId = RegExp(r'^# pg_map_id: ([0-9a-f]+)$', multiLine: true)
+              .firstMatch(await mapping.readAsString())!
+              .group(1)!;
+          expect(debugSymbols,
+              contains('/proguard/${proguardUuidFromMapId(mapId)}.txt'));
           break;
         case 'ios':
         case 'ipa':
@@ -131,9 +208,16 @@ void main() async {
               ]));
           break;
         case 'web':
+          expect(
+              serverOutput,
+              anyElement(contains(
+                  'POST /api/0/organizations/sentry-sdks/artifactbundle/assemble/')));
           expect(pluginOutput,
               anyElement(contains('sourcemap at main.dart.js.map, debug id')));
-          expect(pluginOutput, anyElement(contains('☑ uploading source maps')));
+          expect(
+              pluginOutput,
+              anyElement(contains(
+                  'Web source maps (build/web): already on the server.')));
           break;
         case 'web-legacy':
           expect(pluginOutput,
@@ -144,12 +228,10 @@ void main() async {
       }
 
       // Ensure that when a map is present we exercise the dart-symbol-map path for supported platforms.
-      if (platform == 'ios' ||
-          platform == 'ipa' ||
-          platform == 'apk' ||
-          platform == 'appbundle') {
-        final hasSummary = pluginOutput.any(
-            (e) => e.contains('Dart symbol map upload summary: attempted='));
+      if (_mobileTargets.contains(platform)) {
+        final hasSummary =
+            pluginOutput.any((e) => e.contains('Dart obfuscation map ('));
+        expect(debugSymbols, contains('obfuscation.map.json'));
         expect(hasSummary, isTrue,
             reason: 'Dart symbol map upload summary not found');
       }
@@ -189,9 +271,37 @@ Future<Iterable<String>> _flutter(List<String> arguments, {String? cwd}) =>
 
 Future<Iterable<String>> _runPlugin(Directory cwd) => _exec(
       'dart',
-      ['run', 'sentry_dart_plugin', '--sentry-define=url=$serverUri'],
+      [
+        'run',
+        'sentry_dart_plugin',
+        '--sentry-define=url=$serverUri',
+      ],
       cwd: cwd.path,
     );
+
+Future<void> _waitForServerReady(
+    Future<int> exitCode, _ProcessStreamCollector collector) async {
+  int? observedExitCode;
+  unawaited(exitCode.then((value) => observedExitCode = value));
+
+  final deadline = DateTime.now().add(const Duration(seconds: 10));
+
+  while (DateTime.now().isBefore(deadline)) {
+    if (collector.outputSoFar.contains(_serverReadyLine)) {
+      return;
+    }
+
+    if (observedExitCode != null) {
+      throw StateError(
+          'Test server exited early with code $observedExitCode.\n${collector.outputSoFar}');
+    }
+
+    await Future.delayed(const Duration(milliseconds: 100));
+  }
+
+  throw StateError(
+      'Timed out waiting for test server readiness signal.\n${collector.outputSoFar}');
+}
 
 // e.g. Flutter 3.24.4 • channel stable • https://github.com/flutter/flutter.git
 final _flutterVersionInfo =
@@ -219,8 +329,20 @@ Future<Directory> _prepareTestApp(Directory tempDir, String platform) async {
     platform = 'web';
   }
   final buildArgs = [
-    platform,
-    if (['ipa', 'ios'].contains(platform)) '--no-codesign',
+    platform.startsWith('apk-') ? 'apk' : platform,
+    if (platform == 'apk-flavor') ...['--flavor', 'staging'],
+    if (platform == 'apk-split-per-abi') '--split-per-abi',
+    if (_mobileTargets.contains(platform)) ...[
+      '--build-name=$buildName',
+      '--build-number=$buildNumber',
+    ],
+    if (['ipa', 'ios', 'ios-framework', 'macos-framework'].contains(platform))
+      '--no-codesign',
+    // Framework integration tests only inspect Release outputs. Avoid building
+    // Debug/Profile because newer Flutter versions require Apple development
+    // signing for those configurations on hosted CI runners.
+    if (['ios-framework', 'macos-framework'].contains(platform)) '--no-debug',
+    if (['ios-framework', 'macos-framework'].contains(platform)) '--no-profile',
     if (platform == 'web') '--source-maps',
     if (platform != 'web') '--split-debug-info=symbols',
     if (platform != 'web') '--obfuscate',
@@ -244,6 +366,7 @@ Future<Directory> _prepareTestApp(Directory tempDir, String platform) async {
 
   if (!await hashFile.exists()) {
     await _flutter(['create', appDir.path, '--project-name', appName]);
+    if (platform == 'apk-flavor') await _addStagingFlavor(appDir);
 
     await _flutter(['build', ...buildArgs], cwd: appDir.path);
 
@@ -280,6 +403,24 @@ sentry:
   return appDir;
 }
 
+/// Adds a `staging` product flavor with its own application ID, like
+/// `com.example.shop.staging`.
+Future<void> _addStagingFlavor(Directory appDir) async {
+  final gradle = File('${appDir.path}/android/app/build.gradle.kts');
+  final script = await gradle.readAsString();
+  const android = 'android {\n';
+  expect(script, contains(android));
+  await gradle.writeAsString(script.replaceFirst(android, '''
+$android    flavorDimensions += "environment"
+    productFlavors {
+        create("staging") {
+            dimension = "environment"
+            applicationIdSuffix = ".staging"
+        }
+    }
+'''));
+}
+
 // Unused port for the server
 final _serverPort =
     ServerSocket.bind(InternetAddress.loopbackIPv4, 0).then((socket) {
@@ -302,6 +443,8 @@ class _ProcessStreamCollector {
     print(str.trim());
     _output.write(str);
   }
+
+  String get outputSoFar => _output.toString();
 
   Future<String> get output =>
       Future.wait(_futures).then((_) => _output.toString());

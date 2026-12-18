@@ -3,6 +3,8 @@ import 'package:file/memory.dart';
 import 'package:sentry_dart_plugin/src/configuration.dart';
 import 'package:sentry_dart_plugin/src/configuration_values.dart';
 import 'package:sentry_dart_plugin/src/utils/injector.dart';
+import 'package:sentry_dart_plugin/src/utils/log.dart';
+import 'package:sentry_dart_plugin/src/v4_notices.dart';
 import 'package:test/test.dart';
 
 import 'utils/config_file_type.dart';
@@ -25,16 +27,19 @@ void main() {
         release: 'release-platformEnv-config',
         dist: 'dist-platformEnv-config',
         sentryCliCdnUrl: 'sentryCliCdnUrl-platformEnv-config',
+        proguardUuid: 'proguardUuid-platformEnv-config',
       );
       final argsConfig = ConfigurationValues(
         release: 'release-args-config',
         dist: 'dist-args-config',
         sentryCliCdnUrl: 'sentryCliCdnUrl-args-config',
+        proguardUuid: 'proguardUuid-args-config',
       );
       final fileConfig = ConfigurationValues(
         release: 'release-file-config',
         dist: 'dist-file-config',
         sentryCliCdnUrl: 'sentryCliCdnUrl-file-config',
+        proguardUuid: 'proguardUuid-file-config',
       );
 
       final sut = fixture.getSut(
@@ -46,6 +51,7 @@ void main() {
       expect(sut.release, 'release-platformEnv-config');
       expect(sut.dist, 'dist-platformEnv-config');
       expect(sut.sentryCliCdnUrl, 'sentryCliCdnUrl-platformEnv-config');
+      expect(sut.proguardUuid, 'proguardUuid-platformEnv-config');
     });
 
     // env config
@@ -63,6 +69,9 @@ void main() {
         authToken: 'auth_token-args-config',
         url: 'url-args-config',
         dartSymbolMapPath: 'args-dart-symbol-map.json',
+        uploadProguard: false,
+        proguardUuid: 'proguardUuid-args-config',
+        proguardMappingPath: 'proguardMappingPath-args-config',
         urlPrefix: 'url-prefix-args-config',
         waitForProcessing: true,
         logLevel: 'warning',
@@ -73,11 +82,13 @@ void main() {
         symbolsPath: 'symbols_path-args-config',
         commits: 'commits-args-config',
         ignoreMissing: true,
+        finalizeRelease: false,
         binDir: 'binDir-args-config',
         binPath: 'binPath-args-config',
         sentryCliCdnUrl: 'sentryCliCdnUrl-args-config',
         sentryCliVersion: '1.0.0-args-config',
         legacyWebSymbolication: true,
+        ignoreWebSourcePaths: ['some/', '**/*.js'],
       );
       final fileConfig = ConfigurationValues(
         version: 'version-file-config',
@@ -90,6 +101,9 @@ void main() {
         authToken: 'auth_token-file-config',
         url: 'url-file-config',
         dartSymbolMapPath: 'file-dart-symbol-map.json',
+        uploadProguard: true,
+        proguardUuid: 'proguardUuid-file-config',
+        proguardMappingPath: 'proguardMappingPath-file-config',
         urlPrefix: 'url-prefix-file-config',
         waitForProcessing: false,
         logLevel: 'debug',
@@ -100,11 +114,13 @@ void main() {
         symbolsPath: 'symbols_path-args-config',
         commits: 'commits-file-config',
         ignoreMissing: false,
+        finalizeRelease: true,
         binDir: 'binDir-file-config',
         binPath: 'binPath-file-config',
         sentryCliCdnUrl: 'sentryCliCdnUrl-file-config',
         sentryCliVersion: '1.0.0-file-config',
         legacyWebSymbolication: false,
+        ignoreWebSourcePaths: ['some-other/'],
       );
 
       final sut = fixture.getSut(
@@ -123,6 +139,9 @@ void main() {
       expect(sut.authToken, 'auth_token-args-config');
       expect(sut.url, 'url-args-config');
       expect(sut.dartSymbolMapPath, 'args-dart-symbol-map.json');
+      expect(sut.uploadProguard, isFalse);
+      expect(sut.proguardUuid, 'proguardUuid-args-config');
+      expect(sut.proguardMappingPath, 'proguardMappingPath-args-config');
       expect(sut.urlPrefix, 'url-prefix-args-config');
       expect(sut.waitForProcessing, isTrue);
       expect(sut.logLevel, 'warning');
@@ -139,11 +158,13 @@ void main() {
       );
       expect(sut.commits, 'commits-args-config');
       expect(sut.ignoreMissing, isTrue);
+      expect(sut.finalizeRelease, isFalse);
       expect(sut.binDir, 'binDir-args-config');
       expect(sut.binPath, 'binPath-args-config');
       expect(sut.sentryCliCdnUrl, 'sentryCliCdnUrl-args-config');
       expect(sut.sentryCliVersion, '1.0.0-args-config');
       expect(sut.legacyWebSymbolication, isTrue);
+      expect(sut.ignoreWebSourcePaths, ['some/', '**/*.js']);
     });
 
     test("takes values from file config", () {
@@ -160,6 +181,9 @@ void main() {
         authToken: 'auth_token-file-config',
         url: 'url-file-config',
         dartSymbolMapPath: 'file-dart-symbol-map.json',
+        uploadProguard: false,
+        proguardUuid: 'proguardUuid-file-config',
+        proguardMappingPath: 'proguardMappingPath-file-config',
         urlPrefix: 'url-prefix-file-config',
         waitForProcessing: true,
         logLevel: 'debug',
@@ -170,11 +194,13 @@ void main() {
         symbolsPath: 'symbols_path-args-config',
         commits: 'commits-file-config',
         ignoreMissing: true,
+        finalizeRelease: false,
         binDir: 'binDir-file-config',
         binPath: 'binPath-file-config',
         sentryCliCdnUrl: 'sentryCliCdnUrl-file-config',
         sentryCliVersion: '1.0.0-file-config',
         legacyWebSymbolication: true,
+        ignoreWebSourcePaths: ['some/', '**/*.js'],
       );
 
       final sut = fixture.getSut(
@@ -194,6 +220,9 @@ void main() {
       expect(sut.authToken, 'auth_token-file-config');
       expect(sut.url, 'url-file-config');
       expect(sut.dartSymbolMapPath, 'file-dart-symbol-map.json');
+      expect(sut.uploadProguard, isFalse);
+      expect(sut.proguardUuid, 'proguardUuid-file-config');
+      expect(sut.proguardMappingPath, 'proguardMappingPath-file-config');
       expect(sut.urlPrefix, 'url-prefix-file-config');
       expect(sut.waitForProcessing, isTrue);
       expect(sut.logLevel, 'debug');
@@ -208,11 +237,13 @@ void main() {
       );
       expect(sut.commits, 'commits-file-config');
       expect(sut.ignoreMissing, isTrue);
+      expect(sut.finalizeRelease, isFalse);
       expect(sut.binDir, 'binDir-file-config');
       expect(sut.binPath, 'binPath-file-config');
       expect(sut.sentryCliCdnUrl, 'sentryCliCdnUrl-file-config');
       expect(sut.sentryCliVersion, '1.0.0-file-config');
       expect(sut.legacyWebSymbolication, isTrue);
+      expect(sut.ignoreWebSourcePaths, ['some/', '**/*.js']);
     });
 
     test("falls back to default values", () {
@@ -232,9 +263,14 @@ void main() {
       expect(sut.uploadSourceMaps, isFalse);
       expect(sut.uploadSources, isFalse);
       expect(sut.dartSymbolMapPath, isNull);
+      expect(sut.uploadProguard, isTrue);
+      expect(sut.proguardUuid, isNull);
+      expect(sut.proguardMappingPath, isNull);
       expect(sut.commits, 'auto');
       expect(sut.ignoreMissing, isFalse);
+      expect(sut.finalizeRelease, isTrue);
       expect(sut.buildFilesFolder, 'build');
+      expect(sut.symbolsFolder, Configuration.defaultSymbolsFolder);
       expect(
         sut.webBuildFilesFolder,
         fixture.fs.path.join(sut.buildFilesFolder, 'web'),
@@ -246,7 +282,51 @@ void main() {
         'https://downloads.sentry-cdn.com/sentry-cli',
       );
       expect(sut.legacyWebSymbolication, isFalse);
+      expect(sut.ignoreWebSourcePaths, []);
     });
+
+    test("treats empty symbols_path as the default symbols folder", () {
+      final fileConfig = ConfigurationValues();
+      final platformEnvConfig = ConfigurationValues();
+      final argsConfig = ConfigurationValues(symbolsPath: '');
+
+      final sut = fixture.getSut(
+        argsConfig: argsConfig,
+        fileConfig: fileConfig,
+        platformEnvConfig: platformEnvConfig,
+      );
+
+      expect(sut.symbolsFolder, Configuration.defaultSymbolsFolder);
+    });
+
+    test('warns about SENTRY_LOG_LEVEL=off', () async {
+      final errors = StringBuffer();
+      await Log(output: StringBuffer(), diagnostics: errors).run(() async {
+        fixture.getSut(
+          platformEnvConfig: ConfigurationValues.fromPlatformEnvironment(
+              {'SENTRY_LOG_LEVEL': 'off'}),
+          argsConfig: ConfigurationValues(),
+          fileConfig:
+              ConfigurationValues(finalizeRelease: true, commits: 'auto'),
+        );
+      });
+      expect(errors.toString().trim().split('\n'), ['Warning: $v4LogLevelOff']);
+    });
+
+    for (final entry in {null: false, '': false, 'symbols': true}.entries) {
+      test(
+          'symbolsPathIsExplicit is ${entry.value} '
+          'for symbols_path ${entry.key == null ? 'unset' : "'${entry.key}'"}',
+          () {
+        final sut = fixture.getSut(
+          argsConfig: ConfigurationValues(symbolsPath: entry.key),
+          fileConfig: ConfigurationValues(),
+          platformEnvConfig: ConfigurationValues(),
+        );
+
+        expect(sut.symbolsPathIsExplicit, entry.value);
+      });
+    }
   });
 }
 
