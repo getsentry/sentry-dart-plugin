@@ -97,14 +97,17 @@ class Log {
     return value;
   }
 
-  void _line(_Level level, String text, {String label = ''}) {
+  void _line(_Level level, String text,
+      {String label = '', bool always = false}) {
     if (_startup != null && level != _Level.error) {
-      _startup!.add(() => _line(level, text, label: label));
+      _startup!.add(() => _line(level, text, label: label, always: always));
       return;
     }
     // Results stay visible at every level, so even a quiet run shows what
     // reached Sentry.
-    if (level != _Level.normal && level.index > _level.index) return;
+    if (!always && level != _Level.normal && level.index > _level.index) {
+      return;
+    }
     final sink = level.index <= _Level.warn.index ? _diagnostics : _output;
     final color = sink is Stdout &&
         sink.supportsAnsiEscapes &&
@@ -123,6 +126,13 @@ class Log {
   void warn(String text) {
     warnings++;
     _line(_Level.warn, text, label: 'Warning: ');
+  }
+
+  /// A warning shown at every log level, so users who silenced warnings still
+  /// see what v4 changes. Use only for v4 notices.
+  void warnAlways(String text) {
+    warnings++;
+    _line(_Level.warn, text, label: 'Warning: ', always: true);
   }
 
   void error(String text) => _line(_Level.error, text, label: 'Error: ');
