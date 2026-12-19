@@ -171,7 +171,7 @@ class ConfigurationValues {
       uploadProguard: configReader.getBool('upload_proguard'),
       proguardUuid: configReader.getString('proguard_uuid'),
       proguardMappingPath: configReader.getString('proguard_mapping_path'),
-      jvmSourcePaths: configReader.getList('jvm_source_paths'),
+      jvmSourcePaths: configReader.getList('jvm_source_paths', strict: true),
       commits: configReader.getString('commits'),
       ignoreMissing: configReader.getBool('ignore_missing'),
       finalizeRelease: configReader.getBool('finalize_release'),
