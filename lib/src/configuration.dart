@@ -9,9 +9,12 @@ import 'cli/host_platform.dart';
 import 'cli/setup.dart';
 import 'configuration_values.dart';
 import 'configuration_log.dart';
+import 'release_detection/app_metadata.dart';
+import 'release_detection/release_detector.dart';
 import 'utils/config-reader/config_reader.dart';
 import 'utils/injector.dart';
 import 'utils/log.dart';
+import 'v4_notices.dart';
 
 class Configuration {
   static const String defaultSymbolsFolder = '.';
@@ -71,6 +74,13 @@ class Configuration {
 
   /// The Apps name, defaults to [name] from pubspec
   String? name;
+
+  bool _nameConfigured = false;
+  bool _versionConfigured = false;
+
+  /// The app identity read from the Android or iOS build outputs, which
+  /// replaces the `pubspec.yaml` defaults.
+  AppMetadata? _detectedApp;
 
   /// the Web Build folder, defaults to `web`.
   /// Relative to the [buildFilesFolder] so the default resolves to `build/web`.
@@ -162,6 +172,7 @@ class Configuration {
 
     Log.current.configure(
         logLevel, authToken ?? Platform.environment['SENTRY_AUTH_TOKEN']);
+    await detectRelease();
     if (Log.current.verbose) _logResolved(diagnostics);
   }
 
@@ -193,10 +204,20 @@ class Configuration {
       diagnostics?.override('version', argsConfig.version!, '--sentry-define',
           pubspec['version'], 'pubspec.yaml');
     }
+    if (configValues.logLevel?.toLowerCase() == 'off') {
+      Log.current.warnAlways(v4LogLevelOff);
+    }
+    if (configValues.finalizeRelease == null) {
+      Log.current.warnAlways(v4FinalizeRelease);
+    }
+
     release = configValues.release;
     dist = configValues.dist;
     version = configValues.version ?? pubspec['version']?.toString();
     name = configValues.name ?? pubspec['name']?.toString();
+    _nameConfigured = configValues.name != null;
+    _versionConfigured = configValues.version != null;
+    _detectedApp = null;
     uploadDebugSymbols = configValues.uploadDebugSymbols ?? true;
     debugSymbolsRequested = configValues.uploadDebugSymbols == true ||
         (configValues.symbolsPath?.isNotEmpty ?? false);
@@ -248,6 +269,16 @@ class Configuration {
       return configRelease;
     }
     if (releaseProblem != null) return null;
+    final app = _detectedApp;
+    if (app != null && !_versionConfigured) {
+      // Keep the detected version and build number apart, like the SDK, so a
+      // '+' in the version name survives a name or dist override.
+      var release = name!;
+      if (app.version.isNotEmpty) release += '@${app.version}';
+      final dist = effectiveDist;
+      if (dist != null) release += '+$dist';
+      return release;
+    }
 
     var release = name!;
 
@@ -273,6 +304,8 @@ class Configuration {
     if (dist?.isNotEmpty ?? false) {
       return dist!;
     }
+    final app = _detectedApp;
+    if (app != null && !_versionConfigured) return app.dist;
 
     final version = this.version;
     if (version != null && version.contains('+')) {
@@ -286,9 +319,13 @@ class Configuration {
   String? get releaseProblem {
     if ((release ?? '').isNotEmpty) return null;
     final name = this.name ?? '';
+    // Build outputs may leave out the version; the release is then the name.
+    final versionOptional = _detectedApp != null && !_versionConfigured;
     final missing = name.trim().isEmpty
         ? 'name'
-        : !name.contains('@') && (version ?? '').trim().isEmpty
+        : !versionOptional &&
+                !name.contains('@') &&
+                (version ?? '').trim().isEmpty
             ? 'version'
             : null;
     if (missing == null) return null;
@@ -298,13 +335,72 @@ class Configuration {
         '--sentry-define=release=<release>.';
   }
 
+  /// Uses the release and dist of the Android or iOS build outputs under
+  /// [buildFilesFolder] instead of the `pubspec.yaml` defaults, so that they
+  /// match what sentry_flutter reports. Configured values keep precedence.
+  ///
+  /// When the outputs can't be read or disagree, keeps the previous defaults
+  /// and warns once.
+  Future<void> detectRelease() async {
+    if ((release?.isNotEmpty ?? false) ||
+        (_nameConfigured && _versionConfigured)) {
+      return;
+    }
+    final fs = injector.get<FileSystem>();
+    final detection = await detectReleaseFromBuildOutputs(fs, buildFilesFolder);
+    if (!detection.found) {
+      Log.current.debug('No Android or iOS build outputs in $buildFilesFolder '
+          'to read the release from.');
+      return;
+    }
+    final current = effectiveRelease;
+    const hint = "set 'release' or SENTRY_RELEASE to the release the app "
+        'reports.';
+    if (uploadSourceMaps && await fs.directory(webBuildFilesFolder).exists()) {
+      // The web SDK reports the pubspec.yaml name, not an application ID.
+      Log.current.warn('Found Android or iOS build outputs in '
+          '$buildFilesFolder, but web source maps from $webBuildFilesFolder '
+          'are uploaded to the same release, so '
+          '${current == null ? 'it was not detected' : 'it stays $current'}. '
+          'Run the plugin separately for web and mobile builds, or $hint');
+      return;
+    }
+    final app = detection.app;
+    if (app == null) {
+      Log.current.warn('Release not detected from the Android or iOS build '
+          'outputs: ${detection.problem}. '
+          '${current == null ? 'To set it' : 'Using $current. To change it'}, '
+          '$hint');
+      return;
+    }
+    _applyDetectedRelease(app);
+    Log.current.info('Release detected from ${detection.sources.join(', ')}.');
+  }
+
+  void _applyDetectedRelease(AppMetadata app) {
+    _detectedApp = app;
+    if (!_nameConfigured) name = app.name;
+    if (!_versionConfigured) version = app.version;
+  }
+
   void _logResolved(ConfigurationLog diagnostics) {
     final env = Platform.environment;
+    final detected = _detectedApp == null ? null : 'build outputs';
+    final distConfigured = dist?.isNotEmpty ?? false;
     final fallbackSources = <String, String>{
-      'name': 'pubspec.yaml',
-      'version': 'pubspec.yaml',
-      if (releaseProblem == null) 'release': 'derived from name and version',
-      if (effectiveDist != null) 'dist': 'derived from version',
+      'name': detected ?? 'pubspec.yaml',
+      'version': detected ?? 'pubspec.yaml',
+      if (releaseProblem == null)
+        'release': detected != null &&
+                !_nameConfigured &&
+                !_versionConfigured &&
+                !distConfigured
+            ? detected
+            : 'derived from name and version',
+      if (effectiveDist != null)
+        'dist': _versionConfigured
+            ? 'derived from version'
+            : detected ?? 'derived from version',
     };
     Object? cliSetting(String key, String? configured, String variable) {
       if (configured != null) return configured;
