@@ -21,7 +21,7 @@ class YamlConfigReader implements ConfigReader {
 
   @override
   String? getString(String key, {String? deprecatedKey}) {
-    return get(key, deprecatedKey, (key) => (_yamlMap?[key]).toString());
+    return get(key, deprecatedKey, (key) => _yamlMap?[key]?.toString());
   }
 
   @override

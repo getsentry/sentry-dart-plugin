@@ -95,25 +95,26 @@ class ConfigurationValues {
       }
     }
     warnRemovedInV4(sentryArguments.containsKey);
-    bool? boolFromString(String key) {
+    // A key that is present wins over its deprecated alias, even when empty.
+    bool? boolFromString(String name, {String? deprecatedKey}) {
+      final key = deprecatedKey != null && !sentryArguments.containsKey(name)
+          ? deprecatedKey
+          : name;
       final value = sentryArguments[key];
       if (value == null || value.isEmpty) return null;
       if (value == 'true') return true;
       if (value == 'false') return false;
-      throw ExitError(
-          2,
-          "Invalid argument '--sentry-define=$key=$value'. "
-          '$key must be true or false.');
+      throw ExitError(2, 'Invalid argument. $key must be true or false.');
     }
 
     return ConfigurationValues(
       version: sentryArguments['version'],
       name: sentryArguments['name'],
-      uploadDebugSymbols: boolFromString('upload_debug_symbols') ??
-          boolFromString('upload_native_symbols'),
+      uploadDebugSymbols: boolFromString('upload_debug_symbols',
+          deprecatedKey: 'upload_native_symbols'),
       uploadSourceMaps: boolFromString('upload_source_maps'),
-      uploadSources: boolFromString('upload_sources') ??
-          boolFromString('include_native_sources'),
+      uploadSources: boolFromString('upload_sources',
+          deprecatedKey: 'include_native_sources'),
       project: sentryArguments['project'],
       org: sentryArguments['org'],
       authToken: sentryArguments['auth_token'],

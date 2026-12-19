@@ -1,10 +1,7 @@
 import 'config_keys.dart';
 import 'utils/log.dart';
-import 'utils/suggest.dart';
 
 const _define = '--sentry-define';
-const _flags = ['--help', '--version', _define];
-const _usageHint = 'Run with --help for usage.';
 
 /// The plugin's command line, parsed before any configuration is read.
 class CliArguments {
@@ -21,7 +18,9 @@ class CliArguments {
   /// `--sentry-define=<key>=<value>` values by key; a later define wins.
   final Map<String, String> defines;
 
-  /// Throws [ExitError] with code 2 for an argument the plugin can't use.
+  /// Throws [ExitError] with code 2 for an argument the plugin can't use. The
+  /// message never repeats the argument: it may hold a token, and redaction
+  /// isn't configured yet.
   /// Unknown define keys are accepted here; [ConfigurationValues] warns.
   static CliArguments parse(List<String> arguments) {
     if (arguments.any((a) => a == '--help' || a == '-h')) {
@@ -31,29 +30,20 @@ class CliArguments {
 
     final defines = <String, String>{};
     for (final argument in arguments) {
-      if (argument.startsWith('$_define=')) {
-        final definition = argument.substring(_define.length + 1);
-        final separator = definition.indexOf('=');
-        if (separator <= 0) {
-          final key = suggest(definition, configKeys) ?? 'upload_source_maps';
-          final value = boolConfigKeys.contains(key) ? 'true' : '<value>';
-          throw ExitError(
-              2,
-              "Invalid argument '$argument'. "
-              'Use $_define=<key>=<value>, for example $_define=$key=$value.');
-        }
-        defines[definition.substring(0, separator)] =
-            definition.substring(separator + 1);
-      } else if (argument == _define) {
+      if (argument != _define && !argument.startsWith('$_define=')) {
+        throw ExitError(2, 'Unknown argument. Run with --help for usage.');
+      }
+      final definition =
+          argument == _define ? '' : argument.substring(_define.length + 1);
+      final separator = definition.indexOf('=');
+      if (separator <= 0) {
         throw ExitError(
             2,
-            "Invalid argument '$argument'. "
-            'Use $_define=<key>=<value>, joined with = instead of a space.');
-      } else {
-        final flag = argument.split('=').first;
-        final hint = flag.startsWith('-') ? didYouMean(flag, _flags) : '';
-        throw ExitError(2, "Unknown argument '$argument'.$hint $_usageHint");
+            'Invalid argument. Use $_define=<key>=<value>, '
+            'joined with = instead of a space.');
       }
+      defines[definition.substring(0, separator)] =
+          definition.substring(separator + 1);
     }
     return CliArguments._(defines: defines);
   }

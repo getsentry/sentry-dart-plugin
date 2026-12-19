@@ -57,7 +57,7 @@ bool isKnownConfigKey(String key) =>
     configKeys.contains(key) || deprecatedConfigKeys.containsKey(key);
 
 /// A " Did you mean 'x'?" suffix for an unknown key, or an empty string.
-String didYouMean(String key, [Iterable<String> candidates = configKeys]) {
-  final match = suggest(key, candidates);
+String didYouMean(String key) {
+  final match = suggest(key, configKeys);
   return match == null ? '' : " Did you mean '$match'?";
 }

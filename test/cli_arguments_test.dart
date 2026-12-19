@@ -54,47 +54,29 @@ void main() {
           {'upload_sourcemaps': 'true'});
     });
 
-    test('rejects a define without a value', () {
-      expect(
-          () => CliArguments.parse(['--sentry-define=upload_sourcemaps']),
-          _exitError("Invalid argument '--sentry-define=upload_sourcemaps'. "
-              'Use --sentry-define=<key>=<value>, for example '
-              '--sentry-define=upload_source_maps=true.'));
-      expect(() => CliArguments.parse(['--sentry-define=project']),
-          _exitError(contains('for example --sentry-define=project=<value>.')));
-    });
-
-    test('rejects a define without a key', () {
-      for (final argument in ['--sentry-define=', '--sentry-define==x']) {
-        expect(() => CliArguments.parse([argument]),
-            _exitError(startsWith("Invalid argument '$argument'.")));
+    test('rejects malformed defines without echoing them', () {
+      for (final argument in [
+        '--sentry-define',
+        '--sentry-define=',
+        '--sentry-define==secret',
+        '--sentry-define=auth_token:secret',
+      ]) {
+        expect(
+            () => CliArguments.parse([argument]),
+            _exitError('Invalid argument. Use --sentry-define=<key>=<value>, '
+                'joined with = instead of a space.'));
       }
     });
 
-    test('rejects the space-separated define form', () {
-      expect(
-          () => CliArguments.parse(['--sentry-define', 'org=o']),
-          _exitError("Invalid argument '--sentry-define'. "
-              'Use --sentry-define=<key>=<value>, joined with = instead of '
-              'a space.'));
-    });
-
-    test('rejects unknown flags with a suggestion', () {
-      expect(
-          () => CliArguments.parse(['--sentry-defines=org=o']),
-          _exitError("Unknown argument '--sentry-defines=org=o'. "
-              "Did you mean '--sentry-define'? Run with --help for usage."));
-      expect(
-          () => CliArguments.parse(['--verison']),
-          _exitError("Unknown argument '--verison'. "
-              "Did you mean '--version'? Run with --help for usage."));
-    });
-
-    test('rejects unknown flags and positional arguments', () {
-      expect(() => CliArguments.parse(['--zzz']),
-          _exitError("Unknown argument '--zzz'. Run with --help for usage."));
-      expect(() => CliArguments.parse(['upload']),
-          _exitError("Unknown argument 'upload'. Run with --help for usage."));
+    test('rejects unknown arguments without echoing them', () {
+      for (final argument in [
+        '--sentry-defines=auth_token=secret',
+        '--secret',
+        'secret',
+      ]) {
+        expect(() => CliArguments.parse([argument]),
+            _exitError('Unknown argument. Run with --help for usage.'));
+      }
     });
   });
 
@@ -102,18 +84,30 @@ void main() {
     test('rejects boolean values other than true and false', () {
       expect(
           () => ConfigurationValues.fromDefines({'upload_sources': 'yes'}),
-          _exitError("Invalid argument '--sentry-define=upload_sources=yes'. "
-              'upload_sources must be true or false.'));
+          _exitError(
+              'Invalid argument. upload_sources must be true or false.'));
       expect(
           () => ConfigurationValues.fromDefines(
               {'upload_native_symbols': 'TRUE'}),
           _exitError(contains('upload_native_symbols must be true or false')));
     });
 
-    test('treats an empty boolean value as unset', () {
+    test('an empty boolean value still overrides its deprecated alias', () {
+      final sut = ConfigurationValues.fromDefines({
+        'upload_debug_symbols': '',
+        'upload_native_symbols': 'false',
+        'upload_sources': '',
+        'include_native_sources': 'true',
+      });
+      expect(sut.uploadDebugSymbols, isNull);
+      expect(sut.uploadSources, isNull);
+    });
+
+    test('deprecated boolean aliases work on their own', () {
       final sut = ConfigurationValues.fromDefines(
-          {'upload_debug_symbols': '', 'upload_native_symbols': 'false'});
+          {'upload_native_symbols': 'false', 'include_native_sources': 'true'});
       expect(sut.uploadDebugSymbols, isFalse);
+      expect(sut.uploadSources, isTrue);
     });
 
     test('warns about unknown keys with a suggestion', () async {

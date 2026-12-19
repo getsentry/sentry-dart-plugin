@@ -42,6 +42,7 @@ sentry:
   auth_token: t
   upload_debug_symbols: false
   commits: false
+  finalize_release: true
 ''');
     processes = MockProcessManager();
     cliSetup = _CountingCLI();
@@ -86,12 +87,10 @@ sentry:
 
   group('invalid arguments fail with code 2 before setup', () {
     const cases = {
-      '--sentry-defines=org=o': "Unknown argument '--sentry-defines=org=o'. "
-          "Did you mean '--sentry-define'?",
-      'upload': "Unknown argument 'upload'.",
-      '--sentry-define=upload_sourcemaps':
-          "Invalid argument '--sentry-define=upload_sourcemaps'.",
-      '--sentry-define': "Invalid argument '--sentry-define'.",
+      '--sentry-defines=auth_token=secret': 'Unknown argument.',
+      'secret': 'Unknown argument.',
+      '--sentry-define=auth_token:secret': 'Invalid argument.',
+      '--sentry-define': 'Invalid argument.',
       '--sentry-define=upload_sources=yes':
           'upload_sources must be true or false.',
       '--sentry-define=log_level=loud': 'Invalid log_level.',
@@ -100,6 +99,7 @@ sentry:
       test(argument, () async {
         expect(await run([argument]), 2);
         expect(errors.text, contains(message));
+        expect(errors.text, isNot(contains('secret')));
         expect(output.text, isEmpty);
         expectNoSetup();
       });
@@ -123,7 +123,7 @@ sentry:
       expect(
           errors.lines,
           contains("Warning: Ignoring unknown key 'sentry.finalise_release' "
-              "in pubspec.yaml at line 9. Did you mean 'finalize_release'?"));
+              "in pubspec.yaml at line 10. Did you mean 'finalize_release'?"));
     });
 
     test('sentry.properties, ignoring sentry-cli dotted keys', () async {
@@ -141,7 +141,7 @@ prject=p
 
     test('deprecated aliases are not unknown', () async {
       expect(await run(['--sentry-define=include_native_sources=false']), 0);
-      expect(errors.text, isEmpty);
+      expect(errors.text, isNot(contains('unknown')));
     });
   });
 
@@ -168,6 +168,26 @@ sentry:
               'SENTRY_RELEASE or --sentry-define=release=<release>.'));
       expect(output.text, isNot(contains('null')));
       expectNoSetup();
+    });
+
+    test('a null sentry version counts as missing', () async {
+      writePubspec('name: demo');
+      fs
+          .file('pubspec.yaml')
+          .writeAsStringSync('  version: null\n', mode: FileMode.append);
+      expect(await run([]), 1);
+      expect(errors.text, contains('Cannot derive the release: no version'));
+      expect(output.text, isNot(contains('null')));
+      expectNoSetup();
+    });
+
+    test('a null sentry version falls back to the pubspec version', () async {
+      writePubspec('name: demo\nversion: 1.0.0');
+      fs
+          .file('pubspec.yaml')
+          .writeAsStringSync('  version: null\n', mode: FileMode.append);
+      expect(await run([]), 0);
+      expect(output.lines.first, 'Sentry release demo@1.0.0 (o/p)');
     });
 
     test('explains a missing name before setup', () async {
@@ -215,7 +235,7 @@ sentry:
 
       final bad = await start(['--sentry-defines=org=o']);
       expect(bad.exitCode, 2);
-      expect(bad.stderr, contains("Did you mean '--sentry-define'?"));
+      expect(bad.stderr, contains('Unknown argument.'));
 
       // Nothing downloaded or written in the working directory.
       expect(empty.listSync(), isEmpty);
