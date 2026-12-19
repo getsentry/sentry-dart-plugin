@@ -336,31 +336,49 @@ class SentryDartPlugin {
     // with every Gradle task UP-TO-DATE rewrites none of them. So each
     // mapping gets the sources on disk if they haven't changed since its
     // variant was built, the variant built last first.
-    final bundled = <String>{};
-    var builtLast = true;
-    for (final mapping in await dateMappings(fs, _configuration, mappings)) {
+    final dated = await dateMappings(fs, _configuration, mappings);
+    final mapIds = <DatedMapping, String>{};
+    for (final mapping in dated) {
       try {
-        await _uploadJvmSourcesFor(fs, mapping, bundled, builtLast: builtLast);
+        final mapId = await readProguardMapId(fs, mapping.path);
+        if (mapId == null) {
+          Log.current
+              .info('JVM sources (${mapping.path}) skipped: no R8 map ID.');
+        } else {
+          mapIds[mapping] = mapId;
+        }
       } on Exception catch (e) {
         Log.current.warn('JVM sources (${mapping.path}) skipped: $e');
       }
-      builtLast = false;
+    }
+    final bundled = <String>{};
+    for (final entry in mapIds.entries) {
+      final mapping = entry.key;
+      final variantsWithSameId = [
+        for (final other in mapIds.entries)
+          if (other.key != mapping && other.value == entry.value)
+            variantOfMapping(fs, _configuration, other.key.path),
+      ].whereType<String>().toList();
+      try {
+        await _uploadJvmSourcesFor(
+            fs, mapping, entry.value, variantsWithSameId, bundled,
+            builtLast: mapping == dated.first);
+      } on Exception catch (e) {
+        Log.current.warn('JVM sources (${mapping.path}) skipped: $e');
+      }
     }
   }
 
-  /// Uploads the sources of the variant of [mapping], unless the map ID is
-  /// in [bundled] already. [builtLast]: whether its variant was built last,
-  /// so most likely by this run, which warns rather than informs of a skip.
-  Future<void> _uploadJvmSourcesFor(
-      FileSystem fs, DatedMapping mapping, Set<String> bundled,
+  /// Uploads the sources of the variant of [mapping], unless its [mapId] is
+  /// in [bundled] already, and adds it there once uploaded. Files that differ
+  /// in one of [variantsWithSameId] are left out. [builtLast]:
+  /// whether its variant was built last, so most likely by this run, which
+  /// warns rather than informs of a skip.
+  Future<void> _uploadJvmSourcesFor(FileSystem fs, DatedMapping mapping,
+      String mapId, List<String> variantsWithSameId, Set<String> bundled,
       {required bool builtLast}) async {
     final path = mapping.path;
-    final mapId = await readProguardMapId(fs, path);
-    if (mapId == null) {
-      Log.current.info('JVM sources ($path) skipped: no R8 map ID.');
-      return;
-    }
-    if (!bundled.add(mapId)) {
+    if (bundled.contains(mapId)) {
       Log.current.debug('JVM sources ($path) skipped: map ID $mapId is '
           'bundled already.');
       return;
@@ -417,12 +435,26 @@ class SentryDartPlugin {
       return;
     }
 
+    final differing = variant == null
+        ? const <String>{}
+        : await findSourcesDifferingIn(
+            fs: fs,
+            config: _configuration,
+            variant: variant,
+            others: variantsWithSameId);
+    if (differing.isNotEmpty) {
+      Log.current.info('JVM sources ($path): leaving out '
+          '${differing.join(', ')}, which differ in '
+          '${variantsWithSameId.join(', ')} with the same R8 map ID.');
+    }
+
     final tempDir =
         await fs.systemTempDirectory.createTemp('sentry_jvm_sources');
     try {
       final staged = fs.directory(fs.path.join(tempDir.path, 'sources'));
       await staged.create();
-      final fileCount = await stageJvmSources(fs, roots, staged);
+      final fileCount =
+          await stageJvmSources(fs, roots, staged, exclude: differing);
       if (fileCount == 0) {
         Log.current.info(
             'JVM sources ($path) skipped: no files in ${roots.join(', ')}.');
@@ -457,6 +489,8 @@ class SentryDartPlugin {
       _addWait(params);
       params.add(bundles.path);
       final outcome = await _executeAndLog('JVM source bundle upload', params);
+      // Only now: a skipped or failed variant leaves the ID to the next one.
+      bundled.add(mapId);
       Log.current.result('JVM sources ($path): ${outcome.description}.');
     } on ExitError catch (e) {
       Log.current.failedUploads++;

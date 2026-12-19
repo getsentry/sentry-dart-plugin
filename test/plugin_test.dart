@@ -428,7 +428,8 @@ void main() {
 
               await runWith(version, 'upload_sources: true');
 
-              expect(staged, ['io/sentry/sample/MainActivity.kt']);
+              expect(
+                  staged, ['src/main/kotlin/io/sentry/sample/MainActivity.kt']);
               expect(
                   fs.systemTempDirectory
                       .listSync()
@@ -515,6 +516,50 @@ void main() {
               expect(bundleIds(commandLog), [bundleId]);
             });
 
+            test('a skipped variant leaves its map ID to the next', () async {
+              writeMapping(mapping, mapId, modified: DateTime(2026, 1, 2));
+              writeMapping(freeMapping, mapId, modified: DateTime(2026, 1, 1));
+              fs.file(
+                  '$buildDir/app/intermediates/assets/release/mergeReleaseAssets/sentry-debug-meta.properties')
+                ..createSync(recursive: true)
+                ..writeAsStringSync('io.sentry.bundle-ids=abc');
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(bundleIds(commandLog), [bundleId]);
+            });
+
+            for (final failing in ['bundle-jvm', '--type jvm']) {
+              test('a failed "$failing" leaves its map ID to the next',
+                  () async {
+                writeMapping(mapping, mapId, modified: DateTime(2026, 1, 2));
+                writeMapping(freeMapping, mapId,
+                    modified: DateTime(2026, 1, 1));
+                pm.failCommandsContaining = failing;
+
+                final commandLog =
+                    await runWith(version, 'upload_sources: true');
+
+                expect(bundleIds(commandLog), [bundleId, bundleId]);
+              });
+            }
+
+            test('skips a custom mapping when flavors have sources', () async {
+              const custom = 'ci/mapping.txt';
+              for (final flavor in ['free', 'paid']) {
+                fs
+                    .file('android/app/src/$flavor/kotlin/io/Config.kt')
+                    .createSync(recursive: true);
+              }
+              // Built after the sources were written.
+              writeMapping(custom, mapId);
+
+              final commandLog = await runWith(version,
+                  'upload_sources: true\nproguard_mapping_path: $custom');
+
+              expect(jvmCommands(commandLog), isEmpty);
+            });
+
             test('skips a mapping without a map ID', () async {
               writeMapping(mapping, mapId, modified: DateTime(2026, 1, 1));
               writeMapping(freeMapping, null, modified: DateTime(2026, 1, 2));
@@ -538,8 +583,8 @@ void main() {
                 if (command.contains('bundle-jvm')) {
                   final id =
                       RegExp(r'--debug-id (\S+)').firstMatch(command)![1]!;
-                  final file = fs.file(
-                      fs.path.join(command.split(' ').last, 'io/Config.kt'));
+                  final file = fs.file(fs.path.join(
+                      command.split(' ').last, 'src/main/kotlin/io/Config.kt'));
                   configs[id] =
                       file.existsSync() ? file.readAsStringSync() : null;
                 }
@@ -548,6 +593,85 @@ void main() {
               await runWith(version, 'upload_sources: true');
 
               expect(configs, {freeBundleId: 'free', bundleId: null});
+            });
+
+            group('variants sharing a map ID', () {
+              const paidMapping =
+                  '$buildDir/app/outputs/mapping/paidRelease/mapping.txt';
+              late List<String> bundled;
+
+              void writeSource(String path, String content) => fs.file(path)
+                ..createSync(recursive: true)
+                ..writeAsStringSync(content);
+
+              setUp(() {
+                for (final flavor in ['free', 'paid']) {
+                  final root = 'android/app/src/$flavor/kotlin/io';
+                  writeSource('$root/Config.kt', flavor);
+                  writeSource('$root/Same.kt', 'same');
+                }
+                writeSource('android/app/src/free/kotlin/io/Free.kt', 'free');
+                fs.file(mapping).deleteSync();
+                // After the sources, freeRelease last.
+                final now = DateTime.now();
+                writeMapping(freeMapping, mapId,
+                    modified: now.add(const Duration(minutes: 2)));
+                writeMapping(paidMapping, mapId,
+                    modified: now.add(const Duration(minutes: 1)));
+                bundled = [];
+                pm.onCommand = (command) {
+                  if (command.contains('bundle-jvm')) {
+                    bundled = fs
+                        .directory(command.split(' ').last)
+                        .listSync(recursive: true)
+                        .whereType<File>()
+                        .map((f) => fs.path.basename(f.path))
+                        .toList()
+                      ..sort();
+                  }
+                };
+              });
+
+              test('leaves out the files that differ between them', () async {
+                final commandLog =
+                    await runWith(version, 'upload_sources: true');
+
+                expect(bundleIds(commandLog), [bundleId]);
+                expect(bundled, ['Free.kt', 'MainActivity.kt', 'Same.kt']);
+              });
+
+              test('leaves them out when the first variant is skipped too',
+                  () async {
+                fs
+                    .file('android/app/src/free/kotlin/io/Config.kt')
+                    .setLastModifiedSync(
+                        DateTime.now().add(const Duration(hours: 1)));
+
+                final commandLog =
+                    await runWith(version, 'upload_sources: true');
+
+                expect(bundleIds(commandLog), [bundleId]);
+                expect(bundled, ['MainActivity.kt', 'Same.kt']);
+              });
+
+              test('keeps the files of jvm_source_paths', () async {
+                await runWith(version, '''
+                  upload_sources: true
+                  jvm_source_paths: [android/app/src/free/kotlin]
+                ''');
+
+                expect(bundled, ['Config.kt', 'Free.kt', 'Same.kt']);
+              });
+
+              test('keeps every file when the map IDs differ', () async {
+                fs.file(paidMapping).deleteSync();
+                writeMapping(paidMapping, freeMapId, modified: DateTime(1999));
+
+                await runWith(version, 'upload_sources: true');
+
+                expect(bundled,
+                    ['Config.kt', 'Free.kt', 'MainActivity.kt', 'Same.kt']);
+              });
             });
 
             test('uses jvm_source_paths', () async {

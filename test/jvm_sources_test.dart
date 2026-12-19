@@ -96,14 +96,32 @@ void main() {
       expect(roots, [root('main', 'java'), root('main'), root('release')]);
     });
 
-    test('without a variant, takes every source set but the tests', () async {
-      final roots = await findJvmSourceRoots(fs: fs, config: config);
+    test('without a variant, throws when other source sets could match',
+        () async {
+      await expectLater(
+          findJvmSourceRoots(fs: fs, config: config),
+          throwsA(isA<UnknownVariantException>().having(
+              (e) => e.toString(), 'message', contains('jvm_source_paths'))));
+    });
 
-      expect(roots, isNot(contains(root('test'))));
-      expect(roots, isNot(contains(root('androidTest'))));
-      expect(roots, isNot(contains(root('testFree'))));
-      expect(roots.first, root('main', 'java'));
-      expect(roots, containsAll([root('paid'), root('debug')]));
+    test('without a variant, takes main when only tests have other sources',
+        () async {
+      fs.directory('android').deleteSync(recursive: true);
+      createSourceSet('main');
+      createSourceSet('test');
+      createSourceSet('androidTest');
+      createSourceSet('testFree');
+      // The Flutter template's debug source set has only a manifest.
+      fs.directory('android/app/src/debug').createSync();
+
+      expect(await findJvmSourceRoots(fs: fs, config: config), [root('main')]);
+    });
+
+    test('without a variant, uses jvm_source_paths', () async {
+      fs.directory('custom').createSync();
+      config.jvmSourcePaths = ['custom'];
+
+      expect(await findJvmSourceRoots(fs: fs, config: config), ['custom']);
     });
 
     test('jvm_source_paths wins over the variant', () async {
@@ -240,6 +258,19 @@ void main() {
       expect(await order([free, paid]), [paid, free]);
     });
 
+    test('ignores other files next to the AAB', () async {
+      const bundle = 'build/app/outputs/bundle/paidRelease';
+      fs.file('$bundle/app-paid-release.aab')
+        ..createSync(recursive: true)
+        ..setLastModifiedSync(DateTime(2026, 1, 2));
+      fs.file('$bundle/checksums.txt')
+        ..createSync()
+        ..setLastModifiedSync(DateTime(2026, 1, 3));
+
+      final dated = await dateMappings(fs, config, [paid]);
+      expect(dated.single.builtAt, DateTime(2026, 1, 2));
+    });
+
     test('reads the variant of AGP 4.1 output metadata', () async {
       writeApk('processFreeReleaseResources',
           'build/app/outputs/apk/free/release', DateTime(2026, 1, 3));
@@ -356,7 +387,26 @@ void main() {
 
       test('stages files by their path in the root', () async {
         expect(await stageJvmSources(fs, [root], target), 1);
-        expect(staged(), ['io/Foo.kt']);
+        expect(staged(), ['src/main/kotlin/io/Foo.kt']);
+      });
+
+      test('keeps the layout of a module folder', () async {
+        // sentry-cli finds the package path after `src/<source set>/kotlin/`
+        // and leaves out `build/` itself.
+        final module = inTemp('module');
+        fs
+            .file(fs.path.join(module, 'src', 'main', 'kotlin', 'Bar.kt'))
+            .createSync(recursive: true);
+        fs
+            .file(fs.path.join(module, 'build', 'Generated.kt'))
+            .createSync(recursive: true);
+
+        expect(await stageJvmSources(fs, [root, module], target), 3);
+        expect(staged(), [
+          'build/Generated.kt',
+          'src/main/kotlin/Bar.kt',
+          'src/main/kotlin/io/Foo.kt',
+        ]);
       });
 
       test('follows links to files and folders', () async {
@@ -370,7 +420,11 @@ void main() {
             .createSync(inTemp('other/Baz.kt'));
 
         expect(await stageJvmSources(fs, [root], target), 3);
-        expect(staged(), ['io/Baz.kt', 'io/Foo.kt', 'io/shared/Bar.kt']);
+        expect(staged(), [
+          'src/main/kotlin/io/Baz.kt',
+          'src/main/kotlin/io/Foo.kt',
+          'src/main/kotlin/io/shared/Bar.kt',
+        ]);
       });
 
       test('lists a folder reached through a link loop once', () async {
@@ -379,7 +433,7 @@ void main() {
             .createSync(fs.path.join(root, 'io'));
 
         expect(await stageJvmSources(fs, [root], target), 1);
-        expect(staged(), ['io/Foo.kt']);
+        expect(staged(), ['src/main/kotlin/io/Foo.kt']);
       });
 
       test('skips a broken link', () async {
@@ -388,7 +442,7 @@ void main() {
             .createSync(inTemp('missing.kt'));
 
         expect(await stageJvmSources(fs, [root], target), 1);
-        expect(staged(), ['io/Foo.kt']);
+        expect(staged(), ['src/main/kotlin/io/Foo.kt']);
       });
     });
   });

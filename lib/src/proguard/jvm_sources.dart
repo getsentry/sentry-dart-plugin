@@ -62,7 +62,7 @@ Future<List<DatedMapping>> dateMappings(
   return dated;
 }
 
-/// The time each variant was last packaged: the newest file in
+/// The time each variant was last packaged: the newest AAB in
 /// `<build_path>/app/outputs/bundle/<variant>/`, and the newest APK listed
 /// by an `output-metadata.json` under `<build_path>/app/outputs/apk/`,
 /// whose `variantName` names the variant (`processReleaseResources` on
@@ -83,7 +83,8 @@ Future<Map<String, DateTime>> _packagedTimesByVariant(
     await for (final variantDir in bundleDir.list(followLinks: false)) {
       if (variantDir is! Directory) continue;
       await for (final file in variantDir.list(followLinks: false)) {
-        if (file is File) {
+        // Other files, e.g. checksums a CI adds, don't date the build.
+        if (file is File && fs.path.extension(file.path) == '.aab') {
           record(fs.path.basename(variantDir.path), await file.lastModified());
         }
       }
@@ -167,6 +168,20 @@ bool _isPartOfVariant(List<String> sourceSet, List<String> variantWords) {
   return false;
 }
 
+/// Thrown when a mapping's variant is unknown and source sets other than
+/// `main` have Java/Kotlin sources, which may not be in the app.
+class UnknownVariantException implements Exception {
+  UnknownVariantException(this.sourceSets);
+
+  final List<String> sourceSets;
+
+  @override
+  String toString() => "can't tell which build variant the mapping belongs "
+      'to, and these source sets may not be part of it: '
+      "${sourceSets.join(', ')}. Set 'jvm_source_paths' to the source folders "
+      'of this build.';
+}
+
 /// Returns the Java/Kotlin source roots to bundle: the folders that contain
 /// the package folders (`.../kotlin/io/sentry/...`).
 ///
@@ -175,8 +190,9 @@ bool _isPartOfVariant(List<String> sourceSet, List<String> variantWords) {
 /// Plugin compiles [variant] from: `main`, then its flavors, build type and
 /// the variant itself, so another variant's copy of a class is never
 /// bundled (but see [_isPartOfVariant] for flavors that start another
-/// flavor's name). With no [variant], returns those of every source set but
-/// the test ones.
+/// flavor's name). With no [variant], returns those of `main`, and throws an
+/// [UnknownVariantException] if any other source set but the test ones has
+/// some.
 Future<List<String>> findJvmSourceRoots({
   required FileSystem fs,
   required Configuration config,
@@ -229,13 +245,18 @@ Future<List<String>> findJvmSourceRoots({
     });
 
   final roots = <String>[];
+  final unknown = <String>{};
   for (final sourceSet in ordered) {
     for (final name in _jvmSourceFolderNames) {
       final root = fs.directory(fs.path.join(srcDir.path, sourceSet, name));
       if (await root.exists()) {
         roots.add(root.path);
+        if (variant == null && sourceSet != 'main') unknown.add(sourceSet);
       }
     }
+  }
+  if (unknown.isNotEmpty) {
+    throw UnknownVariantException(unknown.toList());
   }
   return roots;
 }
@@ -285,29 +306,118 @@ Future<String?> findSourceChangedSince(
   return null;
 }
 
-/// Copies the files of every root in [roots] into [target], keeping their
-/// paths relative to their root, links followed.
+/// The files under [roots] by their path relative to their root. A file in
+/// several roots is the one of the last, as in [stageJvmSources].
+Future<Map<String, File>> _sourcesByPath(
+    FileSystem fs, List<String> roots) async {
+  final sources = <String, File>{};
+  for (final root in roots) {
+    for (final file in (await _listSources(fs, root)).whereType<File>()) {
+      sources[fs.path.relative(file.path, from: root)] = file;
+    }
+  }
+  return sources;
+}
+
+bool _sameBytes(List<int> a, List<int> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+/// The files of [variant], by their path relative to their source root, that
+/// have other contents in one of [others].
+///
+/// R8 gives variants the same map ID if their mappings are the same, e.g.
+/// flavors that differ only in a string. They then share one source bundle,
+/// which must not show the code of one in the other.
+///
+/// Empty with [Configuration.jvmSourcePaths], which apply to every variant.
+Future<Set<String>> findSourcesDifferingIn({
+  required FileSystem fs,
+  required Configuration config,
+  required String variant,
+  required Iterable<String> others,
+}) async {
+  final differing = <String>{};
+  if (config.jvmSourcePaths.isNotEmpty || others.isEmpty) {
+    return differing;
+  }
+  Future<Map<String, File>> sourcesOf(String variant) async => _sourcesByPath(
+      fs, await findJvmSourceRoots(fs: fs, config: config, variant: variant));
+
+  final sources = await sourcesOf(variant);
+  for (final other in others) {
+    final otherSources = await sourcesOf(other);
+    for (final entry in sources.entries) {
+      final file = entry.value;
+      final otherFile = otherSources[entry.key];
+      if (otherFile == null ||
+          otherFile.path == file.path ||
+          differing.contains(entry.key)) {
+        continue;
+      }
+      // As bytes: a source need not be UTF-8.
+      if (!_sameBytes(
+          await file.readAsBytes(), await otherFile.readAsBytes())) {
+        differing.add(entry.key);
+      }
+    }
+  }
+  return differing;
+}
+
+/// Where [stageJvmSources] puts package folders.
+const _stagedSourceRoot = ['src', 'main', 'kotlin'];
+
+/// Whether [relative] is below a `src/<source set>/{java,kotlin}/` folder.
+bool _isInSourceSet(FileSystem fs, String relative) {
+  final parts = fs.path.split(relative);
+  for (var i = 0; i + 3 < parts.length; i++) {
+    if (parts[i] == 'src' && _jvmSourceFolderNames.contains(parts[i + 2])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Copies the files of every root in [roots] into [target], links followed,
+/// under `src/main/kotlin/` by their paths relative to their root.
 ///
 /// `sentry-cli debug-files bundle-jvm` takes a single folder and names each
-/// file by its path in it, which has to be the package path for the server
-/// to find it (`io/sentry/Foo.jvm`, not `kotlin/io/sentry/Foo.jvm`). A file
-/// in several roots is taken from the last one, the most specific source set
-/// in [findJvmSourceRoots]'s order.
+/// file by its path after `src/<source set>/{java,kotlin}/`, which has to be
+/// the package path for the server to find it (`io/sentry/Foo.jvm`). Outside
+/// of `src/` it takes folders like `build` for build output and leaves them
+/// out, even if they are packages (`io/build/Parser.kt`).
+///
+/// A root that is a module folder (`jvm_source_paths`), with `src/` folders
+/// of its own, keeps its layout: sentry-cli already finds its packages, and
+/// its `build` folder is build output.
+///
+/// A file in several roots is taken from the last one, the most specific
+/// source set in [findJvmSourceRoots]'s order. Those in [exclude], by their
+/// path relative to their root, are left out.
 Future<int> stageJvmSources(
   FileSystem fs,
   List<String> roots,
-  Directory target,
-) async {
+  Directory target, {
+  Set<String> exclude = const {},
+}) async {
   var count = 0;
   for (final root in roots) {
-    for (final entity in await _listSources(fs, root)) {
-      if (entity is! File) {
-        continue;
-      }
-      final relative = fs.path.relative(entity.path, from: root);
-      final destination = fs.file(fs.path.join(target.path, relative));
+    final files = (await _listSources(fs, root)).whereType<File>().toList();
+    String relative(File file) => fs.path.relative(file.path, from: root);
+    final isModule = files.any((file) => _isInSourceSet(fs, relative(file)));
+    final base = isModule
+        ? target.path
+        : fs.path.joinAll([target.path, ..._stagedSourceRoot]);
+    for (final file in files) {
+      if (exclude.contains(relative(file))) continue;
+      final destination = fs.file(fs.path.join(base, relative(file)));
       await destination.parent.create(recursive: true);
-      await entity.copy(destination.path);
+      await file.copy(destination.path);
       count++;
     }
   }
