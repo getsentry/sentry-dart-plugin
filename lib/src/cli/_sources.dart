@@ -4,37 +4,37 @@ import 'package:sentry_dart_plugin/src/cli/sources.dart';
 
 import 'host_platform.dart';
 
-const _version = '3.8.2';
+const _version = '3.8.4';
 
 final currentCLISources = {
   HostPlatform.darwinUniversal: CLISource(
     'sentry-cli-Darwin-universal',
     _version,
-    '2d1b118fa46960ba5e8e0cca9a6e197366905776a0ddc5a89c7d05a3908b77db',
+    'b13d1efc827ba06b202e539c44e3ba3633b9b3f028e415de3392f320225ed91b',
   ),
   HostPlatform.linuxAarch64: CLISource(
     'sentry-cli-Linux-aarch64',
     _version,
-    'b6e49fca868a36d20da2ada1832a0ce2f9ac7012c128207518b09d6b6c991f4d',
+    '9a0f5ac9a5366e7d96ba96c5bcc9af77d5680f54ebda6cf97cf130947de4e10b',
   ),
   HostPlatform.linuxArmv7: CLISource(
     'sentry-cli-Linux-armv7',
     _version,
-    '10a5c414e298c5ad660eb8dbafde19c28ab1e03d35653cd59dbed35b9e1b05e5',
+    'c73bb2c9207d38d1681491574369671ff675eed74192a76408a49d2f382338c0',
   ),
   HostPlatform.linux64bit: CLISource(
     'sentry-cli-Linux-x86_64',
     _version,
-    'c958865f9d4000183509ea21b1f04925d5390de6d8d87386b9e69f2b305070c3',
+    'a5adb21837465fad4ac0b12648d2f8b82456cd55f2a80c293f6a342ee8b51374',
   ),
   HostPlatform.windows32bit: CLISource(
     'sentry-cli-Windows-i686.exe',
     _version,
-    'e8d50ca10a77a1ca10996a1a957cdbaa9bab9f3efcc97de7460e0e0a000b2578',
+    '7798e1bb9d9e105203869a536c2c0db3fc98df02d0bf3c5fff9db522e2c49fe8',
   ),
   HostPlatform.windows64bit: CLISource(
     'sentry-cli-Windows-x86_64.exe',
     _version,
-    '50009f23c49d6e9ff7624204c7035855303b49c5e326708ee783c1fdf783ac83',
+    '62b1b0a551cdc2d44f02f51c29811e6e00e38978b862a6e050cf3a025fddee73',
   ),
 };
