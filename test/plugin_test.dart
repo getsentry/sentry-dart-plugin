@@ -520,6 +520,39 @@ void main() {
           expect(commands.where((c) => c.endsWith('.symbols')), isEmpty);
         });
 
+        test('skips the build fallback when build links to the workspace',
+            () async {
+          fs.currentDirectory = fs.directory('/workspace/example')
+            ..createSync(recursive: true);
+          fs.file('app.ios-arm64.symbols').createSync();
+          fs
+              .file('/workspace/other/app.unrelated.symbols')
+              .createSync(recursive: true);
+          fs.link('build').createSync('..');
+
+          final commands = await runWith('1.0.0', '');
+
+          expect(commands.where((c) => c.endsWith('.symbols')), [
+            '$cli $commonArgs debug-files upload $orgAndProject ./app.ios-arm64.symbols',
+          ]);
+        });
+
+        test('keeps the build fallback for linked external artifacts',
+            () async {
+          fs.currentDirectory = fs.directory('/workspace/example')
+            ..createSync(recursive: true);
+          fs
+              .file('/artifacts/app.ios-arm64.symbols')
+              .createSync(recursive: true);
+          fs.link('build').createSync('/artifacts');
+
+          final commands = await runWith('1.0.0', 'symbols_path: symbols');
+
+          expect(commands.where((c) => c.endsWith('.symbols')), [
+            '$cli $commonArgs debug-files upload $orgAndProject build/app.ios-arm64.symbols',
+          ]);
+        });
+
         test('ignores links back to the workspace from external artifacts',
             () async {
           fs

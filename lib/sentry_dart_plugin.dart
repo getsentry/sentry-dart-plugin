@@ -304,6 +304,9 @@ class SentryDartPlugin {
     final activeRoots = [await fs.currentDirectory.resolveSymbolicLinks()];
     final matches = <String, String>{};
 
+    bool linksBackToRoot(String target) => activeRoots.any(
+        (dir) => fs.path.equals(target, dir) || fs.path.isWithin(target, dir));
+
     // Keep the configured path for sentry-cli, but deduplicate by real path.
     Future<void> scan(String root, String alias) async {
       if (!visited.add(root)) return;
@@ -325,11 +328,7 @@ class SentryDartPlugin {
           if (type == FileSystemEntityType.notFound) continue;
           target = await entry.resolveSymbolicLinks();
           if (type == FileSystemEntityType.directory) {
-            // A link can lead back to the workspace, even through another link.
-            if (activeRoots.any((dir) =>
-                fs.path.equals(target, dir) || fs.path.isWithin(target, dir))) {
-              continue;
-            }
+            if (linksBackToRoot(target)) continue;
             // The recursive listing already covers descendants.
             if (!fs.path.isWithin(root, target)) await scan(target, path);
           }
@@ -348,7 +347,14 @@ class SentryDartPlugin {
     }) {
       final directory = fs.directory(path);
       if (path.isNotEmpty && await directory.exists()) {
-        await scan(await directory.resolveSymbolicLinks(), path);
+        final root = await directory.resolveSymbolicLinks();
+        // The build fallback can reopen a link skipped above (e.g. build -> ..).
+        if (path == _configuration.buildFilesFolder &&
+            linksBackToRoot(root) &&
+            await fs.isLink(fs.path.normalize(path))) {
+          continue;
+        }
+        await scan(root, path);
       }
     }
     return matches.values.toSet();
