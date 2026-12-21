@@ -108,3 +108,41 @@ Stream<String> _enumerateBuildDirectories({
 
   yield* Stream<String>.fromIterable(matchingPaths);
 }
+
+/// Returns the paths to pass to `sentry-cli debug-files upload` for [root],
+/// or none if [root] doesn't exist.
+///
+/// sentry-cli searches a directory recursively and can't exclude anything,
+/// so a directory holding `.xcframework`s (from `flutter build ios-framework`)
+/// is replaced by its entries, with each `.xcframework` narrowed to its device
+/// slices. Simulator slices are left out: Sentry doesn't need them for
+/// release builds and they are most of the upload.
+Future<List<String>> debugFilesUploadPaths(FileSystem fs, String root) async {
+  if (await fs.file(root).exists()) return [root];
+  final directory = fs.directory(root);
+  if (!await directory.exists()) return [];
+
+  final entries = await directory.list().toList();
+  bool isXcframework(FileSystemEntity e) =>
+      e is Directory && e.basename.endsWith('.xcframework');
+  if (!entries.any(isXcframework)) return [root];
+
+  entries.sort((a, b) => a.path.compareTo(b.path));
+  final paths = <String>[];
+  for (final entry in entries) {
+    if (!isXcframework(entry)) {
+      paths.add(entry.path);
+      continue;
+    }
+    final slices = await (entry as Directory)
+        .list()
+        .where((e) =>
+            e is Directory &&
+            e.basename != '_CodeSignature' &&
+            !e.basename.endsWith('-simulator'))
+        .map((e) => e.path)
+        .toList();
+    paths.addAll(slices..sort());
+  }
+  return paths;
+}

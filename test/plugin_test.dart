@@ -755,6 +755,39 @@ void main() {
             ]);
           });
 
+          test('skips simulator slices in iOS xcframeworks', () async {
+            fs.directory('$buildDir/app').deleteSync(recursive: true);
+            const frameworks = '$buildDir/ios/framework';
+            for (final mode in ['Release', 'Profile']) {
+              for (final xcframework in ['App', 'Flutter']) {
+                for (final slice in [
+                  '_CodeSignature',
+                  'ios-arm64',
+                  'ios-arm64_x86_64-simulator',
+                ]) {
+                  fs
+                      .directory(
+                          '$frameworks/$mode/$xcframework.xcframework/$slice')
+                      .createSync(recursive: true);
+                }
+                fs
+                    .file(
+                        '$frameworks/$mode/$xcframework.xcframework/Info.plist')
+                    .createSync();
+              }
+            }
+
+            final commandLog =
+                await runWith('1.0.0', 'upload_debug_symbols: true');
+
+            String upload(String mode) =>
+                '$cli $commonArgs debug-files upload $orgAndProject '
+                '$frameworks/$mode/App.xcframework/ios-arm64 '
+                '$frameworks/$mode/Flutter.xcframework/ios-arm64';
+            expect(commandLog.where((c) => c.contains('debug-files upload')),
+                unorderedEquals([upload('Release'), upload('Profile')]));
+          });
+
           test('ignores Apple Debug and simulator builds', () async {
             fs.directory('$buildDir/app').deleteSync(recursive: true);
             for (final dir in [
