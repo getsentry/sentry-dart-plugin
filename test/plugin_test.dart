@@ -464,6 +464,20 @@ void main() {
           ]);
         });
 
+        test('matches dSYMs using the configured symlink path', () async {
+          fs
+              .directory('/shared/archive/App.framework.dSYM')
+              .createSync(recursive: true);
+          fs.link('build/app-symbols').createSync('/shared/archive');
+
+          final commands =
+              await runWith('1.0.0', 'symbols_path: build/app-symbols');
+
+          expect(commands.where((c) => c.endsWith('.dSYM')), [
+            '$cli $commonArgs debug-files upload $orgAndProject build/app-symbols/App.framework.dSYM',
+          ]);
+        });
+
         test('keeps file links and ignores broken links', () async {
           fs.file('artifacts/split').createSync(recursive: true);
           fs.link('build/app.ios-arm64.symbols').createSync('/artifacts/split');

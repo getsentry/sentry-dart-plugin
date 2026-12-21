@@ -311,7 +311,12 @@ class SentryDartPlugin {
       final entries =
           fs.directory(root).list(recursive: true, followLinks: false);
       await for (final entry in entries) {
-        if (entry is! Link && !symbolFileRegexp.hasMatch(entry.path)) continue;
+        // Only the suffix is independent of the configured directory alias.
+        if (entry is! Link &&
+            !entry.path.endsWith('.dSYM') &&
+            !entry.path.endsWith('.symbols')) {
+          continue;
+        }
         final path =
             fs.path.join(alias, fs.path.relative(entry.path, from: root));
         var target = entry.path;
