@@ -3,6 +3,7 @@ import 'package:sentry_dart_plugin/src/utils/config-reader/fallback_config_reade
 import 'package:yaml/yaml.dart';
 import 'package:file/file.dart';
 
+import '../../v4_notices.dart';
 import '../injector.dart';
 import '../log.dart';
 import 'no_op_config_reader.dart';
@@ -89,8 +90,8 @@ extension Config on ConfigReader {
   T? get<T>(
       String name, String? deprecatedName, T? Function(String key) resolve) {
     if (deprecatedName != null && contains(deprecatedName)) {
-      Log.current.warn(
-          'Your config contains `$deprecatedName` which is deprecated. Consider switching to `$name`.');
+      Log.current.warnAlways(
+          v4RenamedKey(deprecatedName, name, replacementSet: contains(name)));
     }
     if (contains(name)) {
       return resolve(name);
