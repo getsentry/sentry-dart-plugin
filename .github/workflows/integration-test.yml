@@ -36,13 +36,17 @@ jobs:
           - host: ubuntu-latest
             target: apk
           - host: ubuntu-latest
+            target: apk-flavor
+          - host: ubuntu-latest
+            target: apk-split-per-abi
+          - host: ubuntu-latest
             target: appbundle
           - host: windows-latest
             target: windows
     env:
       TEST_PLATFORM: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 
       # flutter-action extracts the SDK with unzip, which Windows runner images
       # no longer ship since 20261207 (actions/runner-images#15504).
@@ -64,7 +68,7 @@ jobs:
       - run: (flutter --version)[0] | Out-File flutter.version
         shell: pwsh
 
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: temp/testapp-${{ matrix.target }}
           key: integration-test-${{ matrix.host }}-${{ matrix.target }}-${{ hashFiles('flutter.version') }}
@@ -74,7 +78,7 @@ jobs:
 
       - run: dart test --tags integration
 
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: ${{ matrix.target }}-build
