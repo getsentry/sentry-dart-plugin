@@ -3,6 +3,7 @@ import 'package:sentry_dart_plugin/src/utils/config-reader/fallback_config_reade
 import 'package:yaml/yaml.dart';
 import 'package:file/file.dart';
 
+import '../../config_keys.dart';
 import '../../v4_notices.dart';
 import '../injector.dart';
 import '../log.dart';
@@ -35,6 +36,13 @@ abstract class ConfigReader {
     }
     if (sentryConfig is YamlMap) {
       Log.current.debug('Found config from pubspec.yaml');
+      for (final key in sentryConfig.keys) {
+        if (!isKnownConfigKey('$key')) {
+          final line = sentryConfig.nodes[key]!.span.start.line + 1;
+          Log.current.warn("Ignoring unknown key 'sentry.$key' in pubspec.yaml "
+              'at line $line.${didYouMean('$key')}');
+        }
+      }
       pubspecReader = YamlConfigReader(sentryConfig);
     }
 
@@ -47,6 +55,13 @@ abstract class ConfigReader {
       // from path if run in the test suite
       final properties =
           Properties.fromString(propertiesFile.readAsStringSync());
+      // Dotted keys such as defaults.org belong to sentry-cli.
+      for (final key in properties.keys) {
+        if (!key.contains('.') && !isKnownConfigKey(key)) {
+          Log.current.warn("Ignoring unknown key '$key' in sentry.properties."
+              '${didYouMean(key)}');
+        }
+      }
       propertiesReader = PropertiesConfigReader(properties);
     }
 
