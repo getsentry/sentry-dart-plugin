@@ -270,7 +270,7 @@ class Configuration {
     }
     if (releaseProblem != null) return null;
     final app = _detectedApp;
-    if (app != null && !_versionConfigured) {
+    if (app != null && !_versionConfigured && !name!.contains('@')) {
       // Keep the detected version and build number apart, like the SDK, so a
       // '+' in the version name survives a name or dist override.
       var release = name!;
