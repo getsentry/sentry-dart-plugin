@@ -849,7 +849,7 @@ sentry:
       fs.file('pubspec.yaml').writeAsStringSync('$base$explicitRelease');
       expect(
           await run(options: [
-            'legacy_web_symbolication=maybe',
+            'legacy_web_symbolication=false',
             'ignore_missing=',
           ]),
           0);
