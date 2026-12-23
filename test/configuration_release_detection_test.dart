@@ -67,6 +67,12 @@ void main() {
       expect(sut.effectiveDist, '56');
     });
 
+    test('keeps the version in a configured name', () async {
+      final sut = await load(args: ConfigurationValues(name: 'demo@3.0.0'));
+      expect(sut.effectiveRelease, 'demo@3.0.0+56');
+      expect(sut.effectiveDist, '56');
+    });
+
     test('keeps a configured version and its build number', () async {
       final sut = await load(args: ConfigurationValues(version: '3.0.0+9'));
       expect(sut.effectiveRelease, 'com.example.shop@3.0.0+9');
