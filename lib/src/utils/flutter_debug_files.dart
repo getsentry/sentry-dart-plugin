@@ -9,8 +9,8 @@ import '../configuration.dart';
 /// - Android (apk, appbundle)
 /// - Windows
 /// - Linux
-/// - macOS (app and framework)
-/// - iOS (Runner.app, Release-*-iphoneos folders, archive, framework)
+/// - macOS (app and framework, Release and Profile)
+/// - iOS (Runner.app, Release and Profile iphoneos folders, archive, framework)
 /// - iOS in Fastlane (ios/build)
 Stream<String> enumerateDebugSearchRoots({
   required FileSystem fs,
@@ -36,41 +36,43 @@ Stream<String> enumerateDebugSearchRoots({
     yield '$buildDir/linux$subdir/release/bundle';
   }
 
-  // Apple
+  // Apple. Flutter names the Xcode configurations <Mode>[-<flavor>]. Debug is
+  // left out because it has no AOT symbols.
 
-  final RegExp appleReleaseDirPattern = RegExp(r'^Release(?:-.+)?$');
-  final RegExp iosReleaseDirPattern = RegExp(r'^Release(?:-.+)?-iphoneos$');
+  final RegExp appleBuildDirPattern = RegExp(r'^(?:Release|Profile)(?:-.+)?$');
+  final RegExp iosBuildDirPattern =
+      RegExp(r'^(?:Release|Profile)(?:-.+)?-iphoneos$');
 
   // macOS
-  yield* _enumerateReleaseDirectories(
+  yield* _enumerateBuildDirectories(
     fs: fs,
     basePath: '$buildDir/macos/Build/Products',
-    releaseDirPattern: appleReleaseDirPattern,
+    buildDirPattern: appleBuildDirPattern,
   );
 
   // macOS (macOS-framework)
-  yield* _enumerateReleaseDirectories(
+  yield* _enumerateBuildDirectories(
     fs: fs,
     basePath: '$buildDir/macos/framework',
-    releaseDirPattern: appleReleaseDirPattern,
+    buildDirPattern: appleBuildDirPattern,
   );
 
   // iOS
   yield '$buildDir/ios/iphoneos/Runner.app';
-  yield* _enumerateReleaseDirectories(
+  yield* _enumerateBuildDirectories(
     fs: fs,
     basePath: '$buildDir/ios',
-    releaseDirPattern: iosReleaseDirPattern,
+    buildDirPattern: iosBuildDirPattern,
   );
 
   // iOS (ipa)
   yield '$buildDir/ios/archive';
 
   // iOS (ios-framework)
-  yield* _enumerateReleaseDirectories(
+  yield* _enumerateBuildDirectories(
     fs: fs,
     basePath: '$buildDir/ios/framework',
-    releaseDirPattern: appleReleaseDirPattern,
+    buildDirPattern: appleBuildDirPattern,
   );
 
   // iOS in Fastlane
@@ -81,10 +83,10 @@ Stream<String> enumerateDebugSearchRoots({
   }
 }
 
-Stream<String> _enumerateReleaseDirectories({
+Stream<String> _enumerateBuildDirectories({
   required FileSystem fs,
   required String basePath,
-  required RegExp releaseDirPattern,
+  required RegExp buildDirPattern,
 }) async* {
   final baseDir = fs.directory(basePath);
   if (!await baseDir.exists()) {
@@ -99,10 +101,48 @@ Stream<String> _enumerateReleaseDirectories({
     }
 
     final basename = fs.path.basename(entity.path);
-    if (releaseDirPattern.hasMatch(basename)) {
+    if (buildDirPattern.hasMatch(basename)) {
       matchingPaths.add(entity.path);
     }
   }
 
   yield* Stream<String>.fromIterable(matchingPaths);
+}
+
+/// Returns the paths to pass to `sentry-cli debug-files upload` for [root],
+/// or none if [root] doesn't exist.
+///
+/// sentry-cli searches a directory recursively and can't exclude anything,
+/// so a directory holding `.xcframework`s (from `flutter build ios-framework`)
+/// is replaced by its entries, with each `.xcframework` narrowed to its device
+/// slices. Simulator slices are left out: Sentry doesn't need them for
+/// release builds and they are most of the upload.
+Future<List<String>> debugFilesUploadPaths(FileSystem fs, String root) async {
+  if (await fs.file(root).exists()) return [root];
+  final directory = fs.directory(root);
+  if (!await directory.exists()) return [];
+
+  final entries = await directory.list().toList();
+  bool isXcframework(FileSystemEntity e) =>
+      e is Directory && e.basename.endsWith('.xcframework');
+  if (!entries.any(isXcframework)) return [root];
+
+  entries.sort((a, b) => a.path.compareTo(b.path));
+  final paths = <String>[];
+  for (final entry in entries) {
+    if (!isXcframework(entry)) {
+      paths.add(entry.path);
+      continue;
+    }
+    final slices = await (entry as Directory)
+        .list()
+        .where((e) =>
+            e is Directory &&
+            e.basename != '_CodeSignature' &&
+            !e.basename.endsWith('-simulator'))
+        .map((e) => e.path)
+        .toList();
+    paths.addAll(slices..sort());
+  }
+  return paths;
 }
