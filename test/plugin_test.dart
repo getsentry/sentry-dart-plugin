@@ -354,6 +354,419 @@ void main() {
               expect(uploads(commandLog), isEmpty);
             });
           }
+
+          group('jvm sources', () {
+            // UUID.nameUUIDFromBytes('sentry-jvm-source-bundle:1bab4a8')
+            const bundleId = 'ed7e3acd-1bf5-3229-9f64-3cc9929cad9e';
+            const kotlinFile =
+                'android/app/src/main/kotlin/io/sentry/sample/MainActivity.kt';
+
+            Iterable<String> jvmCommands(Iterable<String> commandLog) =>
+                commandLog.where((c) =>
+                    c.contains('bundle-jvm') || c.contains('--type jvm'));
+
+            setUp(() {
+              fs.file(kotlinFile)
+                ..createSync(recursive: true)
+                ..writeAsStringSync('class MainActivity');
+              // Built after the sources were written.
+              writeMapping(mapping, mapId);
+            });
+
+            const freeMapping =
+                '$buildDir/app/outputs/mapping/freeRelease/mapping.txt';
+            const freeMapId =
+                'f9245ea8f32c0d479b2e12eac7d01f87792e3464ee8d263e8a365d7651196605';
+            const freeBundleId = 'f702ceeb-7534-3c3d-b3e8-2e73adb06104';
+
+            test('is off by default', () async {
+              final commandLog = await runWith(version, '');
+
+              expect(jvmCommands(commandLog), isEmpty);
+            });
+
+            test('bundles the sources under the ID of the R8 map ID', () async {
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              final commands = jvmCommands(commandLog).toList();
+              expect(commands, hasLength(2));
+              expect(
+                  commands[0],
+                  matches(RegExp(
+                      '^${RegExp.escape('$cli $commonArgs debug-files bundle-jvm $orgAndProject --output ')}'
+                      r'\S+/bundles '
+                      '${RegExp.escape('--debug-id $bundleId ')}'
+                      r'\S+/sources$')));
+              expect(
+                  commands[1],
+                  matches(RegExp(
+                      '^${RegExp.escape('$cli $commonArgs debug-files upload $orgAndProject --type jvm ')}'
+                      r'\S+/bundles$')));
+              // After the mapping, before the release.
+              expect(
+                  commandLog.toList().indexOf(commands[0]),
+                  greaterThan(commandLog
+                      .toList()
+                      .indexWhere((c) => c.contains('upload-proguard'))));
+              expect(
+                  commandLog.toList().indexOf(commands[1]),
+                  lessThan(commandLog.toList().indexOf(
+                      '$cli $commonArgs releases $orgAndProject new $release')));
+            });
+
+            test('stages the sources by package path and cleans up', () async {
+              late List<String> staged;
+              pm.onCommand = (command) {
+                if (command.contains('bundle-jvm')) {
+                  final dir = fs.directory(command.split(' ').last);
+                  staged = dir
+                      .listSync(recursive: true)
+                      .whereType<File>()
+                      .map((f) => fs.path.relative(f.path, from: dir.path))
+                      .toList();
+                }
+              };
+
+              await runWith(version, 'upload_sources: true');
+
+              expect(
+                  staged, ['src/main/kotlin/io/sentry/sample/MainActivity.kt']);
+              expect(
+                  fs.systemTempDirectory
+                      .listSync()
+                      .where((e) => e.path.contains('sentry_jvm_sources')),
+                  isEmpty);
+            });
+
+            List<String> bundleIds(Iterable<String> commandLog) =>
+                jvmCommands(commandLog)
+                    .where((c) => c.contains('bundle-jvm'))
+                    .map((c) => RegExp(r'--debug-id (\S+)').firstMatch(c)![1]!)
+                    .toList();
+
+            test('bundles every mapping, the variant built last first',
+                () async {
+              // R8 was UP-TO-DATE for release (a Dart-only change), so its
+              // mapping is older than freeRelease's, but its APK is newer.
+              writeMapping(mapping, mapId, modified: DateTime(2026, 1, 1));
+              writeMapping(freeMapping, freeMapId,
+                  modified: DateTime(2026, 1, 2));
+              const apkDir = '$buildDir/app/outputs/apk/release';
+              fs.file('$apkDir/output-metadata.json')
+                ..createSync(recursive: true)
+                ..writeAsStringSync('{"variantName": "release", '
+                    '"elements": [{"outputFile": "app-release.apk"}]}');
+              fs.file('$apkDir/app-release.apk')
+                ..createSync()
+                ..setLastModifiedSync(DateTime(2026, 1, 3));
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(bundleIds(commandLog), [bundleId, freeBundleId]);
+              expect(
+                  jvmCommands(commandLog)
+                      .where((c) => c.contains('--type jvm')),
+                  hasLength(2));
+            });
+
+            test('bundles a variant rebuilt with nothing changed', () async {
+              // freeRelease was built, then paidRelease, then freeRelease
+              // again with every Gradle task UP-TO-DATE: nothing tells that
+              // it was built last, so both get their sources.
+              writeMapping(mapping, mapId, modified: DateTime(2026, 1, 2));
+              writeMapping(freeMapping, freeMapId,
+                  modified: DateTime(2026, 1, 1));
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(bundleIds(commandLog), [bundleId, freeBundleId]);
+            });
+
+            test('skips a mapping built before its sources changed', () async {
+              // Android was built, then MainActivity.kt edited and only
+              // another platform built: the sources aren't the mapping's.
+              writeMapping(mapping, mapId, modified: DateTime(1999));
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(jvmCommands(commandLog), isEmpty);
+              expect(
+                  commandLog,
+                  contains(
+                      '$cli $commonArgs releases $orgAndProject finalize $release'));
+            });
+
+            test('skips only the variant whose sources changed', () async {
+              writeMapping(mapping, mapId, modified: DateTime(2026, 1, 1));
+              writeMapping(freeMapping, freeMapId, modified: DateTime(1999));
+              fs.file('android/app/src/free/kotlin/io/Config.kt')
+                ..createSync(recursive: true)
+                ..setLastModifiedSync(DateTime(2000));
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(bundleIds(commandLog), [bundleId]);
+            });
+
+            test('bundles a map ID once', () async {
+              writeMapping(mapping, mapId, modified: DateTime(2026, 1, 2));
+              writeMapping(freeMapping, mapId, modified: DateTime(2026, 1, 1));
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(bundleIds(commandLog), [bundleId]);
+            });
+
+            test('a skipped variant leaves its map ID to the next', () async {
+              writeMapping(mapping, mapId, modified: DateTime(2026, 1, 2));
+              writeMapping(freeMapping, mapId, modified: DateTime(2026, 1, 1));
+              fs.file(
+                  '$buildDir/app/intermediates/assets/release/mergeReleaseAssets/sentry-debug-meta.properties')
+                ..createSync(recursive: true)
+                ..writeAsStringSync('io.sentry.bundle-ids=abc');
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(bundleIds(commandLog), [bundleId]);
+            });
+
+            for (final failing in ['bundle-jvm', '--type jvm']) {
+              test('a failed "$failing" leaves its map ID to the next',
+                  () async {
+                writeMapping(mapping, mapId, modified: DateTime(2026, 1, 2));
+                writeMapping(freeMapping, mapId,
+                    modified: DateTime(2026, 1, 1));
+                pm.failCommandsContaining = failing;
+
+                final commandLog =
+                    await runWith(version, 'upload_sources: true');
+
+                expect(bundleIds(commandLog), [bundleId, bundleId]);
+              });
+            }
+
+            test('skips a custom mapping when flavors have sources', () async {
+              const custom = 'ci/mapping.txt';
+              for (final flavor in ['free', 'paid']) {
+                fs
+                    .file('android/app/src/$flavor/kotlin/io/Config.kt')
+                    .createSync(recursive: true);
+              }
+              // Built after the sources were written.
+              writeMapping(custom, mapId);
+
+              final commandLog = await runWith(version,
+                  'upload_sources: true\nproguard_mapping_path: $custom');
+
+              expect(jvmCommands(commandLog), isEmpty);
+            });
+
+            test('skips a mapping without a map ID', () async {
+              writeMapping(mapping, mapId, modified: DateTime(2026, 1, 1));
+              writeMapping(freeMapping, null, modified: DateTime(2026, 1, 2));
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(bundleIds(commandLog), [bundleId]);
+            });
+
+            test('bundles the source sets of the mapping\'s variant', () async {
+              writeMapping(mapping, mapId, modified: DateTime(2026, 1, 1));
+              writeMapping(freeMapping, freeMapId,
+                  modified: DateTime(2026, 1, 2));
+              for (final flavor in ['free', 'paid']) {
+                fs.file('android/app/src/$flavor/kotlin/io/Config.kt')
+                  ..createSync(recursive: true)
+                  ..writeAsStringSync(flavor);
+              }
+              final configs = <String, String?>{};
+              pm.onCommand = (command) {
+                if (command.contains('bundle-jvm')) {
+                  final id =
+                      RegExp(r'--debug-id (\S+)').firstMatch(command)![1]!;
+                  final file = fs.file(fs.path.join(
+                      command.split(' ').last, 'src/main/kotlin/io/Config.kt'));
+                  configs[id] =
+                      file.existsSync() ? file.readAsStringSync() : null;
+                }
+              };
+
+              await runWith(version, 'upload_sources: true');
+
+              expect(configs, {freeBundleId: 'free', bundleId: null});
+            });
+
+            group('variants sharing a map ID', () {
+              const paidMapping =
+                  '$buildDir/app/outputs/mapping/paidRelease/mapping.txt';
+              late List<String> bundled;
+
+              void writeSource(String path, String content) => fs.file(path)
+                ..createSync(recursive: true)
+                ..writeAsStringSync(content);
+
+              setUp(() {
+                for (final flavor in ['free', 'paid']) {
+                  final root = 'android/app/src/$flavor/kotlin/io';
+                  writeSource('$root/Config.kt', flavor);
+                  writeSource('$root/Same.kt', 'same');
+                }
+                writeSource('android/app/src/free/kotlin/io/Free.kt', 'free');
+                fs.file(mapping).deleteSync();
+                // After the sources, freeRelease last.
+                final now = DateTime.now();
+                writeMapping(freeMapping, mapId,
+                    modified: now.add(const Duration(minutes: 2)));
+                writeMapping(paidMapping, mapId,
+                    modified: now.add(const Duration(minutes: 1)));
+                bundled = [];
+                pm.onCommand = (command) {
+                  if (command.contains('bundle-jvm')) {
+                    bundled = fs
+                        .directory(command.split(' ').last)
+                        .listSync(recursive: true)
+                        .whereType<File>()
+                        .map((f) => fs.path.basename(f.path))
+                        .toList()
+                      ..sort();
+                  }
+                };
+              });
+
+              test('leaves out the files that differ between them', () async {
+                final commandLog =
+                    await runWith(version, 'upload_sources: true');
+
+                expect(bundleIds(commandLog), [bundleId]);
+                expect(bundled, ['Free.kt', 'MainActivity.kt', 'Same.kt']);
+              });
+
+              test('leaves them out when the first variant is skipped too',
+                  () async {
+                fs
+                    .file('android/app/src/free/kotlin/io/Config.kt')
+                    .setLastModifiedSync(
+                        DateTime.now().add(const Duration(hours: 1)));
+
+                final commandLog =
+                    await runWith(version, 'upload_sources: true');
+
+                expect(bundleIds(commandLog), [bundleId]);
+                expect(bundled, ['MainActivity.kt', 'Same.kt']);
+              });
+
+              test('keeps the files of jvm_source_paths', () async {
+                await runWith(version, '''
+                  upload_sources: true
+                  jvm_source_paths: [android/app/src/free/kotlin]
+                ''');
+
+                expect(bundled, ['Config.kt', 'Free.kt', 'Same.kt']);
+              });
+
+              test('keeps every file when the map IDs differ', () async {
+                fs.file(paidMapping).deleteSync();
+                writeMapping(paidMapping, freeMapId, modified: DateTime(1999));
+
+                await runWith(version, 'upload_sources: true');
+
+                expect(bundled,
+                    ['Config.kt', 'Free.kt', 'MainActivity.kt', 'Same.kt']);
+              });
+            });
+
+            test('uses jvm_source_paths', () async {
+              fs.file('custom/src/io/Foo.java').createSync(recursive: true);
+              writeMapping(mapping, mapId);
+              late String bundled;
+              pm.onCommand = (command) {
+                if (command.contains('bundle-jvm')) {
+                  bundled = fs
+                      .directory(command.split(' ').last)
+                      .listSync(recursive: true)
+                      .whereType<File>()
+                      .map((f) => fs.path.basename(f.path))
+                      .join(',');
+                }
+              };
+
+              await runWith(version, '''
+                upload_sources: true
+                jvm_source_paths: [custom/src]
+              ''');
+
+              expect(bundled, 'Foo.java');
+            });
+
+            test('a failed upload does not stop the release', () async {
+              pm.failCommandsContaining = 'bundle-jvm';
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(
+                  commandLog,
+                  contains(
+                      '$cli $commonArgs releases $orgAndProject finalize $release'));
+            });
+
+            for (final config in [
+              'proguard_uuid: $uuid',
+              'proguard_mapping_path: missing.txt',
+            ]) {
+              test('skips with config "$config"', () async {
+                final commandLog =
+                    await runWith(version, 'upload_sources: true\n$config');
+
+                expect(jvmCommands(commandLog), isEmpty);
+              });
+            }
+
+            test('skips without sources', () async {
+              fs.directory('android').deleteSync(recursive: true);
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(jvmCommands(commandLog), isEmpty);
+            });
+
+            test('skips when the Sentry Android Gradle Plugin bundles them',
+                () async {
+              fs.file(
+                  '$buildDir/app/intermediates/assets/release/mergeReleaseAssets/sentry-debug-meta.properties')
+                ..createSync(recursive: true)
+                ..writeAsStringSync('io.sentry.bundle-ids=abc');
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(jvmCommands(commandLog), isEmpty);
+            });
+
+            test(
+                'skips when the app reports the ProGuard UUID of the Sentry '
+                'Android Gradle Plugin', () async {
+              // The SDK then never derives an ID from the R8 map ID.
+              fs.file(
+                  '$buildDir/app/intermediates/assets/release/mergeReleaseAssets/sentry-debug-meta.properties')
+                ..createSync(recursive: true)
+                ..writeAsStringSync('io.sentry.ProguardUuids=$uuid');
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(jvmCommands(commandLog), isEmpty);
+            });
+
+            test("ignores another variant's Sentry Android Gradle Plugin file",
+                () async {
+              fs.file(
+                  '$buildDir/app/intermediates/assets/debug/mergeDebugAssets/sentry-debug-meta.properties')
+                ..createSync(recursive: true)
+                ..writeAsStringSync('io.sentry.bundle-ids=abc');
+
+              final commandLog = await runWith(version, 'upload_sources: true');
+
+              expect(bundleIds(commandLog), [bundleId]);
+            });
+          });
         });
 
         test('takes cli-path from binPath arg', () async {
@@ -896,6 +1309,9 @@ class MockProcessManager implements ProcessManager {
   /// Started commands containing this exit with code 1.
   String? failCommandsContaining;
 
+  /// Called with each command started, before its result.
+  void Function(String command)? onCommand;
+
   @override
   bool canRun(executable, {String? workingDirectory}) => true;
 
@@ -937,6 +1353,7 @@ class MockProcessManager implements ProcessManager {
     commandLog.add(command.join(' '));
     commandEnvironmentLog.add(
         environment == null ? null : Map<String, String>.from(environment));
+    onCommand?.call(command.join(' '));
     final fail = failCommandsContaining != null &&
         command.join(' ').contains(failCommandsContaining!);
     return Future.value(MockProcess(fail ? 1 : 0));

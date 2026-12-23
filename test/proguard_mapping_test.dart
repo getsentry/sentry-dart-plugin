@@ -155,6 +155,28 @@ _COROUTINE.ArtificialStackFrames -> R8\$\$REMOVED\$\$CLASS\$\$0:
     });
   });
 
+  group('jvmSourceBundleIdFromMapId', () {
+    // Must match R8ProguardUuid.bundleIdFromMapId in sentry_flutter. From
+    // Python: UUIDv3 (md5, no namespace) of 'sentry-jvm-source-bundle:<id>'.
+    const mapId =
+        'f9245ea8f32c0d479b2e12eac7d01f87792e3464ee8d263e8a365d7651196605';
+
+    test('derives a stable UUIDv3 from the map ID', () {
+      expect(jvmSourceBundleIdFromMapId(mapId),
+          'f702ceeb-7534-3c3d-b3e8-2e73adb06104');
+    });
+
+    test('differs from the ProGuard UUID', () {
+      expect(jvmSourceBundleIdFromMapId(mapId),
+          isNot(proguardUuidFromMapId(mapId)));
+    });
+
+    test('is case-insensitive', () {
+      expect(jvmSourceBundleIdFromMapId(mapId.toUpperCase()),
+          jvmSourceBundleIdFromMapId(mapId));
+    });
+  });
+
   group('proguardUuidFromMapId', () {
     // Reference values match Java's UUID.nameUUIDFromBytes(mapId.getBytes()),
     // which the Sentry Android Gradle Plugin uses. From Python:

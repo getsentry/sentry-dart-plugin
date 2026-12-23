@@ -25,13 +25,21 @@ class YamlConfigReader implements ConfigReader {
   }
 
   @override
-  List<String>? getList(String key, {String? deprecatedKey}) {
+  List<String>? getList(String key,
+      {String? deprecatedKey, bool strict = false}) {
     return get(key, deprecatedKey, (key) {
       final value = _yamlMap?[key];
       if (value is YamlList) {
         return value.map((e) => e.toString()).toList();
       } else if (value is List) {
         return value.map((e) => e.toString()).toList();
+      }
+      if (strict && value != null) {
+        final line = _yamlMap!.nodes[key]!.span.start.line + 1;
+        throw ExitError(
+            1,
+            'Invalid pubspec.yaml at line $line: sentry.$key must be a list, '
+            'e.g. [path/one, path/two].');
       }
       return null;
     });

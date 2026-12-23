@@ -1,3 +1,6 @@
+import 'package:sentry_dart_plugin/src/utils/config-reader/yaml_config_reader.dart';
+import 'package:sentry_dart_plugin/src/utils/log.dart';
+import 'package:yaml/yaml.dart';
 import 'package:file/file.dart';
 import 'package:file/memory.dart';
 
@@ -385,5 +388,28 @@ void main() {
 
       expect(sut.logLevel, 'file-log-level');
     });
+  });
+
+  group('jvm_source_paths in pubspec.yaml', () {
+    List<String>? read(String yaml) => ConfigurationValues.fromReader(
+            YamlConfigReader(loadYaml(yaml) as YamlMap))
+        .jvmSourcePaths;
+
+    test('reads a list', () {
+      expect(read('jvm_source_paths: [custom/src]'), ['custom/src']);
+    });
+
+    test('is unset when empty', () {
+      expect(read('jvm_source_paths:'), isNull);
+    });
+
+    for (final value in ['custom/src', 'true', '{a: b}']) {
+      test('rejects $value', () {
+        expect(
+            () => read('org: o\njvm_source_paths: $value'),
+            throwsA(isA<ExitError>().having((e) => e.message, 'message',
+                allOf(contains('line 2'), contains('jvm_source_paths')))));
+      });
+    }
   });
 }

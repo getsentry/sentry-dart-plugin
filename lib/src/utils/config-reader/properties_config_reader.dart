@@ -18,7 +18,8 @@ class PropertiesConfigReader implements ConfigReader {
   }
 
   @override
-  List<String>? getList(String key, {String? deprecatedKey}) {
+  List<String>? getList(String key,
+      {String? deprecatedKey, bool strict = false}) {
     return get(key, deprecatedKey, (key) {
       final value = _properties.get(key);
       if (value != null && value.isNotEmpty) {

@@ -35,9 +35,12 @@ class FallbackConfigReader implements ConfigReader {
   }
 
   @override
-  List<String>? getList(String key, {String? deprecatedKey}) {
+  List<String>? getList(String key,
+      {String? deprecatedKey, bool strict = false}) {
     return _read(
-        key, (reader) => reader.getList(key, deprecatedKey: deprecatedKey));
+        key,
+        (reader) =>
+            reader.getList(key, deprecatedKey: deprecatedKey, strict: strict));
   }
 
   @override

@@ -8,6 +8,7 @@ import 'package:glob/glob.dart';
 import 'package:process/process.dart';
 
 import 'src/configuration.dart';
+import 'src/proguard/jvm_sources.dart';
 import 'src/proguard/proguard_mapping.dart';
 import 'src/utils/flutter_debug_files.dart';
 import 'src/symbol_maps/dart_symbol_map.dart';
@@ -64,6 +65,10 @@ class SentryDartPlugin {
         await _executeCliForProguardMapping();
       } else {
         Log.current.info('ProGuard mapping uploads disabled.');
+      }
+
+      if (_configuration.uploadSources) {
+        await _executeCliForJvmSources();
       }
 
       await _executeNewRelease(release);
@@ -298,6 +303,203 @@ class SentryDartPlugin {
       Log.current.error(
           '${e.message}\nContinuing release without this ProGuard mapping.');
       return false;
+    }
+  }
+
+  /// Uploads the Java/Kotlin sources of the Android app as a source bundle
+  /// for the R8 map ID of each mapping, under [jvmSourceBundleIdFromMapId].
+  /// The SDK derives the same ID from the map ID in the app's DEX and reports
+  /// it as a `jvm` debug image, so nothing is embedded into the app.
+  Future<void> _executeCliForJvmSources() async {
+    // A side task like the mapping upload: never stops the release.
+    try {
+      await _uploadJvmSources();
+    } on Exception catch (e) {
+      Log.current.warn('JVM sources skipped: $e');
+    }
+  }
+
+  Future<void> _uploadJvmSources() async {
+    final fs = injector.get<FileSystem>();
+    if ((_configuration.proguardUuid?.trim() ?? '').isNotEmpty) {
+      // The SDK only derives IDs from the R8 map ID when no ProGuard UUID is
+      // set, so a bundle under a derived ID would never be reported.
+      Log.current.info("JVM sources skipped: 'proguard_uuid' is set.");
+      return;
+    }
+
+    final mappings = await findProguardMappings(fs: fs, config: _configuration);
+    if (mappings.isEmpty) {
+      Log.current.info('JVM sources skipped: no R8 mapping found. Is '
+          'minification enabled for this build?');
+      return;
+    }
+    // The build outputs can't tell which variant this run built: a build
+    // with every Gradle task UP-TO-DATE rewrites none of them. So each
+    // mapping gets the sources on disk if they haven't changed since its
+    // variant was built, the variant built last first.
+    final dated = await dateMappings(fs, _configuration, mappings);
+    final mapIds = <DatedMapping, String>{};
+    for (final mapping in dated) {
+      try {
+        final mapId = await readProguardMapId(fs, mapping.path);
+        if (mapId == null) {
+          Log.current
+              .info('JVM sources (${mapping.path}) skipped: no R8 map ID.');
+        } else {
+          mapIds[mapping] = mapId;
+        }
+      } on Exception catch (e) {
+        Log.current.warn('JVM sources (${mapping.path}) skipped: $e');
+      }
+    }
+    final bundled = <String>{};
+    for (final entry in mapIds.entries) {
+      final mapping = entry.key;
+      final variantsWithSameId = [
+        for (final other in mapIds.entries)
+          if (other.key != mapping && other.value == entry.value)
+            variantOfMapping(fs, _configuration, other.key.path),
+      ].whereType<String>().toList();
+      try {
+        await _uploadJvmSourcesFor(
+            fs, mapping, entry.value, variantsWithSameId, bundled,
+            builtLast: mapping == dated.first);
+      } on Exception catch (e) {
+        Log.current.warn('JVM sources (${mapping.path}) skipped: $e');
+      }
+    }
+  }
+
+  /// Uploads the sources of the variant of [mapping], unless its [mapId] is
+  /// in [bundled] already, and adds it there once uploaded. Files that differ
+  /// in one of [variantsWithSameId] are left out. [builtLast]:
+  /// whether its variant was built last, so most likely by this run, which
+  /// warns rather than informs of a skip.
+  Future<void> _uploadJvmSourcesFor(FileSystem fs, DatedMapping mapping,
+      String mapId, List<String> variantsWithSameId, Set<String> bundled,
+      {required bool builtLast}) async {
+    final path = mapping.path;
+    if (bundled.contains(mapId)) {
+      Log.current.debug('JVM sources ($path) skipped: map ID $mapId is '
+          'bundled already.');
+      return;
+    }
+    final variant = variantOfMapping(fs, _configuration, path);
+
+    final sagpMeta =
+        await findSagpDebugMeta(fs, _configuration, variant: variant);
+    if (sagpMeta != null && !sagpMeta.bundlesSources) {
+      // The SDK reports the ProGuard UUID and never derives an ID from the
+      // R8 map ID, so a bundle under such an ID would never be used.
+      Log.current.warn('JVM sources ($path) skipped: the app reports the '
+          'ProGuard UUID of the Sentry Android Gradle Plugin '
+          '(${sagpMeta.path}). Turn on its source context '
+          '(includeSourceContext) to upload the sources.');
+      return;
+    }
+    if (sagpMeta != null) {
+      final message = 'JVM sources ($path) skipped: the Sentry Android '
+          'Gradle Plugin already bundles them (${sagpMeta.path}). If it no '
+          "longer does, run 'flutter clean' and build again.";
+      if (variant != null) {
+        // AGP rewrites the merged assets of this variant on every build of
+        // it, so the file is this build's: the normal case with SAGP.
+        Log.current.info(message);
+      } else {
+        // Any variant's file counts, maybe one left over from an earlier
+        // build: warn, so that it doesn't silently turn this upload off.
+        Log.current.warn(message);
+      }
+      return;
+    }
+
+    final roots = await findJvmSourceRoots(
+        fs: fs, config: _configuration, variant: variant);
+    if (roots.isEmpty) {
+      Log.current.info('JVM sources ($path) skipped: no Java/Kotlin source '
+          "folder found. Set 'jvm_source_paths' to the folders to upload.");
+      return;
+    }
+
+    // A bundle of sources changed since the build would show code the
+    // release never ran, and could replace its correct bundle.
+    final changed = await findSourceChangedSince(fs, roots, mapping.builtAt);
+    if (changed != null) {
+      final message = 'JVM sources ($path) skipped: $changed changed after '
+          'this Android build (${mapping.builtAt}). Build the app again to '
+          'upload them.';
+      if (builtLast) {
+        Log.current.warn(message);
+      } else {
+        Log.current.info(message);
+      }
+      return;
+    }
+
+    final differing = variant == null
+        ? const <String>{}
+        : await findSourcesDifferingIn(
+            fs: fs,
+            config: _configuration,
+            variant: variant,
+            others: variantsWithSameId);
+    if (differing.isNotEmpty) {
+      Log.current.info('JVM sources ($path): leaving out '
+          '${differing.join(', ')}, which differ in '
+          '${variantsWithSameId.join(', ')} with the same R8 map ID.');
+    }
+
+    final tempDir =
+        await fs.systemTempDirectory.createTemp('sentry_jvm_sources');
+    try {
+      final staged = fs.directory(fs.path.join(tempDir.path, 'sources'));
+      await staged.create();
+      final fileCount =
+          await stageJvmSources(fs, roots, staged, exclude: differing);
+      if (fileCount == 0) {
+        Log.current.info(
+            'JVM sources ($path) skipped: no files in ${roots.join(', ')}.');
+        return;
+      }
+      Log.current.debug(
+          'JVM sources ($path): $fileCount files from ${roots.join(', ')}.');
+
+      final bundles = fs.directory(fs.path.join(tempDir.path, 'bundles'));
+      await bundles.create();
+      final bundleId = jvmSourceBundleIdFromMapId(mapId);
+      await _executeAndLog('JVM source bundle $bundleId', [
+        ..._configuration.baseArgs(),
+        'debug-files',
+        'bundle-jvm',
+        ..._configuration.orgProjectArgs(),
+        '--output',
+        bundles.path,
+        '--debug-id',
+        bundleId,
+        staged.path,
+      ]);
+
+      final params = [
+        ..._configuration.baseArgs(),
+        'debug-files',
+        'upload',
+        ..._configuration.orgProjectArgs(),
+        '--type',
+        'jvm',
+      ];
+      _addWait(params);
+      params.add(bundles.path);
+      final outcome = await _executeAndLog('JVM source bundle upload', params);
+      // Only now: a skipped or failed variant leaves the ID to the next one.
+      bundled.add(mapId);
+      Log.current.result('JVM sources ($path): ${outcome.description}.');
+    } on ExitError catch (e) {
+      Log.current.failedUploads++;
+      Log.current
+          .error('${e.message}\nContinuing release without JVM sources.');
+    } finally {
+      await tempDir.delete(recursive: true);
     }
   }
 
