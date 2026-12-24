@@ -1,5 +1,36 @@
 # Changelog
 
+## 3.9.0
+
+> [!IMPORTANT]
+> On Android and iOS, the plugin now reads the release name and dist from the compiled build outputs (APK, AAB, `.app`, `.xcarchive` and IPA) instead of `pubspec.yaml` when it can detect them. The release now matches what `sentry_flutter` reports: `<application ID or bundle identifier>@<version>+<build number>`, including flavor suffixes and `--build-name` and `--build-number` overrides. This fixes releases that never received events, and commits that were associated with a release the app never reported.
+>
+> For example, `shop@1.2.0+42` becomes `com.example.shop@1.2.0+42`.
+>
+> If you rely on the previous naming in CI scripts, a custom `options.release` in your SDK setup, or release-based filters and alerts, set `name` to the name in your `pubspec.yaml`:
+>
+> ```yaml
+> sentry:
+>   name: shop # the name in your pubspec.yaml
+> ```
+>
+> This produces `shop@1.2.0+42` again without hardcoding the version. The version and build number come from the build, so they only differ from `pubspec.yaml` if you pass `--build-name` or `--build-number`. Setting both `name` and `version` keeps the previous behavior exactly.
+>
+> An explicit `release` or `SENTRY_RELEASE` still takes precedence, and so do `version` and `dist`/`SENTRY_DIST`. If the build outputs are missing, unreadable or disagree (for example split APKs, which have one version code per ABI), the plugin keeps the previous release and prints a warning. Web and desktop builds are unchanged.
+
+### Features
+
+- Detect the release and dist of Android and iOS builds from their compiled build outputs, so they match the release `sentry_flutter` reports ([#459](https://github.com/getsentry/sentry-dart-plugin/issues/459)) by @buenaflor with @sentry-junior in [#460](https://github.com/getsentry/sentry-dart-plugin/pull/460)
+
+### Fixes
+
+- Handle --help, --version, and invalid arguments before setup by @lucas-zimerman with @claude in [#455](https://github.com/getsentry/sentry-dart-plugin/pull/455)
+- Upload dSYMs from Apple Profile builds by @lucas-zimerman in [#462](https://github.com/getsentry/sentry-dart-plugin/pull/462)
+
+### Internal Changes
+
+- (release) Bump craft to 3.22.0 by @buenaflor with @sentry-junior in [#468](https://github.com/getsentry/sentry-dart-plugin/pull/468)
+
 ## 3.8.0
 
 ### Features

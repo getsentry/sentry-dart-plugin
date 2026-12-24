@@ -111,12 +111,8 @@ void main() {
         test('fails without args and pubspec', () async {
           final exitCode = await plugin.run([]);
           expect(exitCode, 1);
-
-          final commonCommands = [
-            if (!Platform.isWindows) 'chmod +x $cli',
-            '$cli --version'
-          ];
-          expect(pm.commandLog, commonCommands);
+          // Invalid settings fail before sentry-cli is downloaded or run.
+          expect(pm.commandLog, isEmpty);
         });
 
         test('defaults', () async {

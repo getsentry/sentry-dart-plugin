@@ -69,10 +69,11 @@ class Configuration {
 
   /// The Apps version, defaults to [version] from pubspec
   /// Example, version: 2.0.0+1, in this case the version is 2.0.0+1
-  late String version;
+  /// Null when neither the configuration nor pubspec.yaml sets one.
+  String? version;
 
   /// The Apps name, defaults to [name] from pubspec
-  late String name;
+  String? name;
 
   bool _nameConfigured = false;
   bool _versionConfigured = false;
@@ -155,14 +156,15 @@ class Configuration {
   /// Defaults to an empty list (no paths ignored).
   late List<String> ignoreWebSourcePaths;
 
-  /// Loads the configuration values
-  Future<void> getConfigValues(List<String> cliArguments) async {
+  /// Loads the configuration values. Reads files only: call [prepareCli]
+  /// after [validateConfigValues] to download and check sentry-cli.
+  Future<void> getConfigValues(ConfigurationValues argsConfig) async {
     final diagnostics = ConfigurationLog();
     final pubspec = ConfigReader.getPubspec();
     loadConfig(
       pubspec: pubspec,
       diagnostics: diagnostics,
-      argsConfig: ConfigurationValues.fromArguments(cliArguments),
+      argsConfig: argsConfig,
       fileConfig: ConfigurationValues.fromReader(
           ConfigReader(pubspec: pubspec, sources: diagnostics.fileSources)),
       platformEnvConfig: ConfigurationValues.fromPlatformEnvironment(
@@ -174,7 +176,6 @@ class Configuration {
         logLevel, authToken ?? Platform.environment['SENTRY_AUTH_TOKEN']);
     await detectRelease();
     if (Log.current.verbose) _logResolved(diagnostics);
-    await _findAndSetCliPath();
   }
 
   void loadConfig({
@@ -214,8 +215,8 @@ class Configuration {
 
     release = configValues.release;
     dist = configValues.dist;
-    version = configValues.version ?? pubspec['version'].toString();
-    name = configValues.name ?? pubspec['name'].toString();
+    version = configValues.version ?? pubspec['version']?.toString();
+    name = configValues.name ?? pubspec['name']?.toString();
     _nameConfigured = configValues.name != null;
     _versionConfigured = configValues.version != null;
     _detectedApp = null;
@@ -261,24 +262,27 @@ class Configuration {
     ignoreWebSourcePaths = configValues.ignoreWebSourcePaths ?? [];
   }
 
-  String get effectiveRelease {
+  /// Null when the release isn't set and can't be derived; see
+  /// [releaseProblem].
+  String? get effectiveRelease {
     final configRelease = this.release ?? "";
     if (configRelease.isNotEmpty) {
       // Don't mutate release users provide through env or plugin config.
       return configRelease;
     }
+    if (releaseProblem != null) return null;
     final app = _detectedApp;
     if (app != null && !_versionConfigured) {
       // Keep the detected version and build number apart, like the SDK, so a
       // '+' in the version name survives a name or dist override.
-      var release = name;
+      var release = name!;
       if (app.version.isNotEmpty) release += '@${app.version}';
       final dist = effectiveDist;
       if (dist != null) release += '+$dist';
       return release;
     }
 
-    var release = name;
+    var release = name!;
 
     if (!release.contains('@')) {
       release += '@$version';
@@ -305,11 +309,32 @@ class Configuration {
     final app = _detectedApp;
     if (app != null && !_versionConfigured) return app.dist;
 
-    if (version.contains('+')) {
+    final version = this.version;
+    if (version != null && version.contains('+')) {
       final values = version.split('+');
       return values.last;
     }
     return null;
+  }
+
+  /// Why the release can't be derived from name and version, or null.
+  String? get releaseProblem {
+    if ((release ?? '').isNotEmpty) return null;
+    final name = this.name ?? '';
+    // Build outputs may leave out the version; the release is then the name.
+    final versionOptional = _detectedApp != null && !_versionConfigured;
+    final missing = name.trim().isEmpty
+        ? 'name'
+        : !versionOptional &&
+                !name.contains('@') &&
+                (version ?? '').trim().isEmpty
+            ? 'version'
+            : null;
+    if (missing == null) return null;
+    return 'Cannot derive the release: no $missing is set. Add $missing to '
+        'pubspec.yaml or set $missing with --sentry-define=$missing=<value>, '
+        'or set the release with SENTRY_RELEASE or '
+        '--sentry-define=release=<release>.';
   }
 
   /// Uses the release and dist of the Android or iOS build outputs under
@@ -330,21 +355,24 @@ class Configuration {
           'to read the release from.');
       return;
     }
+    final current = effectiveRelease;
     const hint = "set 'release' or SENTRY_RELEASE to the release the app "
         'reports.';
     if (uploadSourceMaps && await fs.directory(webBuildFilesFolder).exists()) {
       // The web SDK reports the pubspec.yaml name, not an application ID.
       Log.current.warn('Found Android or iOS build outputs in '
           '$buildFilesFolder, but web source maps from $webBuildFilesFolder '
-          'are uploaded to the same release, so it stays $effectiveRelease. '
+          'are uploaded to the same release, so '
+          '${current == null ? 'it was not detected' : 'it stays $current'}. '
           'Run the plugin separately for web and mobile builds, or $hint');
       return;
     }
     final app = detection.app;
     if (app == null) {
       Log.current.warn('Release not detected from the Android or iOS build '
-          'outputs: ${detection.problem}. Using $effectiveRelease. To change '
-          'it, $hint');
+          'outputs: ${detection.problem}. '
+          '${current == null ? 'To set it' : 'Using $current. To change it'}, '
+          '$hint');
       return;
     }
     _applyDetectedRelease(app);
@@ -364,12 +392,13 @@ class Configuration {
     final fallbackSources = <String, String>{
       'name': detected ?? 'pubspec.yaml',
       'version': detected ?? 'pubspec.yaml',
-      'release': detected != null &&
-              !_nameConfigured &&
-              !_versionConfigured &&
-              !distConfigured
-          ? detected
-          : 'derived from name and version',
+      if (releaseProblem == null)
+        'release': detected != null &&
+                !_nameConfigured &&
+                !_versionConfigured &&
+                !distConfigured
+            ? detected
+            : 'derived from name and version',
       if (effectiveDist != null)
         'dist': _versionConfigured
             ? 'derived from version'
@@ -383,7 +412,7 @@ class Configuration {
       return env[variable];
     }
 
-    if (release?.isEmpty == true) {
+    if (release?.isEmpty == true && releaseProblem == null) {
       diagnostics.selected('release', fallbackSources['release']!);
     }
     if (dist?.isEmpty == true) {
@@ -421,7 +450,7 @@ class Configuration {
   }
 
   /// Validates the configuration values and log an error if required fields
-  /// are missing
+  /// are missing. Starts no process and downloads nothing.
   bool validateConfigValues() {
     final environments = Platform.environment;
 
@@ -449,6 +478,18 @@ class Configuration {
       successful = false;
     }
 
+    final releaseProblem = this.releaseProblem;
+    if (releaseProblem != null) {
+      Log.current.error(releaseProblem);
+      successful = false;
+    }
+
+    return successful;
+  }
+
+  /// Finds or downloads Sentry CLI and checks that it is v4 or newer.
+  Future<bool> prepareCli() async {
+    await _findAndSetCliPath();
     try {
       final result =
           injector.get<ProcessManager>().runSync([cliPath!, '--version']);
@@ -456,15 +497,14 @@ class Configuration {
       if (result.exitCode != 0 || !_isV4OrNewer(version)) {
         Log.current.error(
             "'$cliPath' is not Sentry CLI v4 or newer ('--version' printed '$version'). Point bin_path at a v4 'sentry' binary, or remove bin_path to use the bundled Sentry CLI. See https://cli.sentry.dev/getting-started/");
-        successful = false;
+        return false;
       }
     } on Exception catch (exception) {
       Log.current.error(
           'Sentry CLI is not available, please follow https://cli.sentry.dev/getting-started/ \n$exception');
-      successful = false;
+      return false;
     }
-
-    return successful;
+    return true;
   }
 
   /// Sentry CLI v4 prints a bare version, such as `4.0.0`. v3 prints

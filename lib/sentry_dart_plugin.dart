@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io' show Platform;
+import 'dart:io' show Platform, stdout;
 
 import 'src/cli/run.dart';
 
@@ -7,7 +7,10 @@ import 'package:file/file.dart';
 import 'package:glob/glob.dart';
 import 'package:process/process.dart';
 
+import 'src/cli_arguments.dart';
 import 'src/configuration.dart';
+import 'src/configuration_values.dart';
+import 'src/version.dart';
 import 'src/proguard/proguard_mapping.dart';
 import 'src/utils/flutter_debug_files.dart';
 import 'src/symbol_maps/dart_symbol_map.dart';
@@ -34,16 +37,29 @@ class SentryDartPlugin {
       Log().run(() => _run(cliArguments));
 
   Future<int> _run(List<String> cliArguments) async {
-    _configuration = injector.get<Configuration>();
-
     var cliFailed = false;
     try {
-      await _configuration.getConfigValues(cliArguments);
-      if (!_configuration.validateConfigValues()) {
+      // Help, version and argument errors come before any file, network or
+      // process access.
+      final arguments = CliArguments.parse(cliArguments);
+      if (arguments.help) {
+        stdout.write(CliArguments.usage);
+        return 0;
+      }
+      if (arguments.version) {
+        stdout.writeln('sentry_dart_plugin $pluginVersion');
+        return 0;
+      }
+      final argsConfig = ConfigurationValues.fromDefines(arguments.defines);
+
+      _configuration = injector.get<Configuration>();
+      await _configuration.getConfigValues(argsConfig);
+      if (!_configuration.validateConfigValues() ||
+          !await _configuration.prepareCli()) {
         return 1;
       }
 
-      final release = _configuration.effectiveRelease;
+      final release = _configuration.effectiveRelease!;
       final dist = _configuration.effectiveDist;
       final org = _configuration.org ?? Platform.environment['SENTRY_ORG'];
       final project =
@@ -121,25 +137,27 @@ class SentryDartPlugin {
     final fs = injector.get<FileSystem>();
     final debugSymbolPaths =
         enumerateDebugSearchRoots(fs: fs, config: _configuration);
-    Future<void> submit(String path) async {
+    // [label] names the input in the output; sentry-cli searches [paths].
+    Future<void> submit(String label, List<String> paths) async {
       final outcome = await _executeAndLog(
-          'Debug symbol upload for $path', [...params, path]);
+          'Debug symbol upload for $label', [...params, ...paths]);
       if (outcome == CliOutcome.noFiles) {
-        emptyInputs.add(path);
+        emptyInputs.add(label);
       } else {
-        inputsByOutcome.putIfAbsent(outcome, () => []).add(path);
+        inputsByOutcome.putIfAbsent(outcome, () => []).add(label);
       }
     }
 
     try {
-      await for (final path in debugSymbolPaths) {
-        if (await fs.directory(path).exists() || await fs.file(path).exists()) {
-          await submit(path);
+      await for (final root in debugSymbolPaths) {
+        final paths = await debugFilesUploadPaths(fs, root);
+        if (paths.isNotEmpty) {
+          await submit(root, paths);
         }
       }
 
       for (final path in await _enumerateSymbolFiles()) {
-        await submit(path);
+        await submit(path, [path]);
       }
     } on CliFailure {
       for (final entry in inputsByOutcome.entries) {
