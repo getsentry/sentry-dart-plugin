@@ -1,3 +1,5 @@
+import 'dart:io' show gzip;
+
 import 'package:convert/convert.dart';
 import 'package:crypto/crypto.dart';
 import 'package:file/file.dart';
@@ -23,7 +25,7 @@ class CLISetup {
   ) async {
     final dir = injector.get<FileSystem>().directory(directory);
     await dir.create(recursive: true);
-    final file = dir.childFile('sentry-cli${platform.executableExtension}');
+    final file = dir.childFile('sentry${platform.executableExtension}');
 
     final source = _sources[platform]!;
 
@@ -53,22 +55,46 @@ class CLISetup {
   Future<void> _download(CLISource source, File file, String downloadUrlPrefix,
       String? versionOverride) async {
     final downloadUrl =
-        source.formatDownloadUrl(downloadUrlPrefix, versionOverride);
+        source.formatArchiveUrl(downloadUrlPrefix, versionOverride);
     Log.current.debug(
         "Downloading Sentry CLI ${versionOverride ?? source.version} from $downloadUrl to ${file.path}");
 
-    final client = _httpClientFactory();
+    final archive = file.fileSystem.file('${file.path}.gz');
     try {
-      final response = await client.send(http.Request('GET', downloadUrl));
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw Exception(
-            'Failed to download Sentry CLI from $downloadUrl: HTTP ${response.statusCode}');
+      final client = _httpClientFactory();
+      try {
+        final response = await client.send(http.Request('GET', downloadUrl));
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          throw Exception(
+              'Failed to download Sentry CLI from $downloadUrl: HTTP ${response.statusCode}');
+        }
+        final sink = archive.openWrite();
+        await sink.addStream(response.stream);
+        await sink.close();
+      } finally {
+        client.close();
       }
+
+      if (versionOverride == null) {
+        final calculated = await _hash(archive);
+        if (calculated != source.archiveHash) {
+          throw Exception(
+              "Failed to download Sentry CLI: $downloadUrl doesn't match the expected checksum ${source.archiveHash} (got $calculated).");
+        }
+      }
+
       final sink = file.openWrite();
-      await sink.addStream(response.stream);
+      await sink.addStream(archive.openRead().transform(gzip.decoder));
       await sink.close();
+    } catch (_) {
+      if (await file.exists()) {
+        await file.delete();
+      }
+      rethrow;
     } finally {
-      client.close();
+      if (await archive.exists()) {
+        await archive.delete();
+      }
     }
 
     if (!await _check(source, file, versionOverride)) {

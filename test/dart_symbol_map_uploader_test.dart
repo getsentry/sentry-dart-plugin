@@ -47,15 +47,20 @@ void main() {
           'mock-cli --log-level debug debug-files check --json ${debugFiles[0]}',
         ),
       );
+      const env = {
+        'SENTRY_URL': 'https://example.invalid',
+        'SENTRY_HOST': 'https://example.invalid',
+        'SENTRY_AUTH_TOKEN': 'token',
+        'SENTRY_FORCE_ENV_TOKEN': '1',
+      };
       expect(
         pm.commandLog[1],
         equals(
-          'mock-cli --auth-token token --log-level debug '
-          'dart-symbol-map upload --org my-org --project my-proj '
-          '$map ${debugFiles[0]}',
+          'mock-cli dart-symbol-map upload --debug-id $_debugId '
+          '--log-level debug --org my-org --project my-proj $map',
         ),
       );
-      expect(pm.environmentLog[1], {'SENTRY_URL': 'https://example.invalid'});
+      expect(pm.environmentLog[1], env);
       expect(
         pm.commandLog[2],
         equals(
@@ -65,12 +70,11 @@ void main() {
       expect(
         pm.commandLog[3],
         equals(
-          'mock-cli --auth-token token --log-level debug '
-          'dart-symbol-map upload --org my-org --project my-proj '
-          '$map ${debugFiles[1]}',
+          'mock-cli dart-symbol-map upload --debug-id $_debugId '
+          '--log-level debug --org my-org --project my-proj $map',
         ),
       );
-      expect(pm.environmentLog[3], {'SENTRY_URL': 'https://example.invalid'});
+      expect(pm.environmentLog[3], env);
     });
 
     test('omits optional flags when not configured', () async {
@@ -98,9 +102,24 @@ void main() {
       );
       expect(
         pm.commandLog[1],
-        equals('mock-cli dart-symbol-map upload $map ${debugFiles.single}'),
+        equals('mock-cli dart-symbol-map upload --debug-id $_debugId $map'),
       );
       expect(pm.environmentLog[1], isNull);
+    });
+
+    test('skips the upload when the debug id cannot be resolved', () async {
+      pm.handleStart = (List<Object> command) async => MockProcess(0);
+
+      await DartSymbolMapUploader.addDebugIdMarkerAndUpload(
+        config: _minimalConfig(),
+        symbolMapPath: '/map.json',
+        debugFilePaths: <String>['/a.symbols', '/b.symbols'],
+      );
+
+      expect(pm.commandLog, <String>[
+        'mock-cli debug-files check --json /a.symbols',
+        'mock-cli debug-files check --json /b.symbols',
+      ]);
     });
 
     test('waits for debug-id stdout before uploading each map', () async {
@@ -109,7 +128,7 @@ void main() {
       pm.handleStart = (List<Object> command) async {
         if (command.contains('dart-symbol-map')) {
           uploadedMapContents.add(
-            await File(command[command.length - 2].toString()).readAsString(),
+            await File(command.last.toString()).readAsString(),
           );
           return MockProcess(0);
         }
@@ -275,8 +294,7 @@ void main() {
       ]);
     });
 
-    test('uploads a copy without a marker when a later debug ID lookup fails',
-        () async {
+    test('skips the upload when a later debug ID lookup fails', () async {
       final mapFile = await _createTempMapFile();
       final originalBytes = await mapFile.readAsBytes();
       final uploadedPaths = <String>[];
@@ -296,10 +314,7 @@ void main() {
       );
 
       expect(uploadedPaths, everyElement(isNot(mapFile.path)));
-      expect(uploadedContents, [
-        _mapWithDebugId('debug-id-arm'),
-        jsonEncode(<String>['symbol', 'name']),
-      ]);
+      expect(uploadedContents, [_mapWithDebugId('debug-id-arm')]);
       expect(await mapFile.readAsBytes(), originalBytes);
     });
 
@@ -318,13 +333,10 @@ void main() {
       await DartSymbolMapUploader.addDebugIdMarkerAndUpload(
         config: _minimalConfig(),
         symbolMapPath: mapFile.path,
-        debugFilePaths: ['arm.symbols', 'missing.symbols'],
+        debugFilePaths: ['arm.symbols'],
       );
 
-      expect(uploadedContents, [
-        _mapWithDebugId('debug-id-arm'),
-        jsonEncode(<String>['symbol', 'name']),
-      ]);
+      expect(uploadedContents, [_mapWithDebugId('debug-id-arm')]);
       expect(await mapFile.readAsString(), staleMap);
     });
 
@@ -456,12 +468,13 @@ Future<File> _createTempMapFile({String? contents}) async {
   return mapFile;
 }
 
+const _debugId = '29267f0e-9516-7c5b-7f53-a9d491e125f2';
+
 /// A pretty-printed map with a trailing newline, which `jsonEncode` would not
 /// reproduce if the file were rewritten.
 const _prettyMap = '[\n  "symbol",\n  "name"\n]\n';
 
-String _uploadedMapPath(List<Object> command) =>
-    command[command.length - 2].toString();
+String _uploadedMapPath(List<Object> command) => command.last.toString();
 
 String _basename(String path) => path.split(Platform.pathSeparator).last;
 
@@ -486,8 +499,8 @@ Future<Process> Function(List<Object> command) _respond({
     };
 
 String _debugCheckJson(String debugId) => jsonEncode(<String, Object>{
-      'variants': <Map<String, String>>[
-        <String, String>{'debug_id': debugId},
+      'objects': <Map<String, String>>[
+        <String, String>{'debugId': debugId},
       ],
     });
 
@@ -533,7 +546,8 @@ class MockProcessManager implements ProcessManager {
     environmentLog.add(
         environment == null ? null : Map<String, String>.from(environment));
     final int code = exitCodes.isNotEmpty ? exitCodes.removeAt(0) : 0;
-    return ProcessResult(-1, code, null, null);
+    return ProcessResult(
+        -1, code, command.contains('--version') ? '4.0.0' : null, null);
   }
 
   @override
@@ -551,7 +565,10 @@ class MockProcessManager implements ProcessManager {
     }
 
     final int code = exitCodes.isNotEmpty ? exitCodes.removeAt(0) : 0;
-    return MockProcess(code);
+    return MockProcess(
+      code,
+      stdoutText: command.contains('check') ? _debugCheckJson(_debugId) : '',
+    );
   }
 }
 
