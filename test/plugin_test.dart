@@ -428,6 +428,185 @@ void main() {
           ]);
         });
 
+        test('finds split debug info through a nested directory link',
+            () async {
+          fs
+              .file('artifacts/app.ios-arm64.symbols')
+              .createSync(recursive: true);
+          fs
+              .link('build/symbols/current')
+              .createSync('/artifacts', recursive: true);
+
+          final commands =
+              await runWith('1.0.0', 'symbols_path: build/symbols');
+
+          expect(commands.where((c) => c.endsWith('.symbols')), [
+            '$cli $commonArgs debug-files upload $orgAndProject build/symbols/current/app.ios-arm64.symbols',
+          ]);
+        });
+
+        test('supports a symlink as the configured symbols directory',
+            () async {
+          fs
+              .file('artifacts/app.ios-arm64.symbols')
+              .createSync(recursive: true);
+          fs.link('build/symbols').createSync('/artifacts');
+
+          final commands =
+              await runWith('1.0.0', 'symbols_path: build/symbols');
+
+          expect(commands.where((c) => c.endsWith('.symbols')), [
+            '$cli $commonArgs debug-files upload $orgAndProject build/symbols/app.ios-arm64.symbols',
+          ]);
+        });
+
+        test('matches dSYMs using the configured symlink path', () async {
+          fs
+              .directory('/shared/archive/App.framework.dSYM')
+              .createSync(recursive: true);
+          fs.link('build/app-symbols').createSync('/shared/archive');
+
+          final commands =
+              await runWith('1.0.0', 'symbols_path: build/app-symbols');
+
+          expect(commands.where((c) => c.endsWith('.dSYM')), [
+            '$cli $commonArgs debug-files upload $orgAndProject build/app-symbols/App.framework.dSYM',
+          ]);
+        });
+
+        test('keeps file links and ignores broken links', () async {
+          fs.file('artifacts/split').createSync(recursive: true);
+          fs.link('build/app.ios-arm64.symbols').createSync('/artifacts/split');
+          fs.link('build/app.broken.symbols').createSync('/missing');
+
+          final commands =
+              await runWith('1.0.0', 'symbols_path: build/symbols');
+
+          expect(commands.where((c) => c.endsWith('.symbols')), [
+            '$cli $commonArgs debug-files upload $orgAndProject build/app.ios-arm64.symbols',
+          ]);
+        });
+
+        test('visits a shared symbols directory only once', () async {
+          fs
+              .file('artifacts/app.android-arm64.symbols')
+              .createSync(recursive: true);
+          fs
+              .link('build/ios/current')
+              .createSync('/artifacts', recursive: true);
+          fs
+              .link('build/macos/current')
+              .createSync('/artifacts', recursive: true);
+
+          final commands =
+              await runWith('1.0.0', 'symbols_path: build/symbols');
+
+          expect(commands.where((c) => c.endsWith('app.android-arm64.symbols')),
+              hasLength(1));
+        });
+
+        test('does not follow a link back to the workspace containing build',
+            () async {
+          fs.file('other/app.unrelated.symbols').createSync(recursive: true);
+          fs.link('build/ios/sentry_flutter').createSync('/', recursive: true);
+
+          final commands =
+              await runWith('1.0.0', 'symbols_path: build/symbols');
+
+          expect(commands.where((c) => c.endsWith('.symbols')), isEmpty);
+        });
+
+        test('skips the build fallback when build links to the workspace',
+            () async {
+          fs.currentDirectory = fs.directory('/workspace/example')
+            ..createSync(recursive: true);
+          fs.file('app.ios-arm64.symbols').createSync();
+          fs
+              .file('/workspace/other/app.unrelated.symbols')
+              .createSync(recursive: true);
+          fs.link('build').createSync('..');
+
+          final commands = await runWith('1.0.0', '');
+
+          expect(commands.where((c) => c.endsWith('.symbols')), [
+            '$cli $commonArgs debug-files upload $orgAndProject ./app.ios-arm64.symbols',
+          ]);
+        });
+
+        test('keeps the build fallback for linked external artifacts',
+            () async {
+          fs.currentDirectory = fs.directory('/workspace/example')
+            ..createSync(recursive: true);
+          fs
+              .file('/artifacts/app.ios-arm64.symbols')
+              .createSync(recursive: true);
+          fs.link('build').createSync('/artifacts');
+
+          final commands = await runWith('1.0.0', 'symbols_path: symbols');
+
+          expect(commands.where((c) => c.endsWith('.symbols')), [
+            '$cli $commonArgs debug-files upload $orgAndProject build/app.ios-arm64.symbols',
+          ]);
+        });
+
+        test('ignores links back to the workspace from external artifacts',
+            () async {
+          fs
+              .file('workspace/other/app.unrelated.symbols')
+              .createSync(recursive: true);
+          fs
+              .link('workspace/build/current')
+              .createSync('/artifacts', recursive: true);
+          fs
+              .link('artifacts/workspace')
+              .createSync('/workspace', recursive: true);
+
+          final commands = await runWith('1.0.0', '''
+            symbols_path: workspace/build/symbols
+            build_path: workspace/build
+          ''');
+
+          expect(commands.where((c) => c.endsWith('.symbols')), isEmpty);
+        });
+
+        test('keeps a linked symbols root from expanding into the workspace',
+            () async {
+          fs.currentDirectory = fs.directory('/workspace/example')
+            ..createSync(recursive: true);
+          fs
+              .file('/workspace/other/app.unrelated.symbols')
+              .createSync(recursive: true);
+          fs.link('build/symbols').createSync('/artifacts', recursive: true);
+          fs
+              .link('/artifacts/workspace')
+              .createSync('/workspace', recursive: true);
+
+          final commands =
+              await runWith('1.0.0', 'symbols_path: build/symbols');
+
+          expect(commands.where((c) => c.endsWith('.symbols')), isEmpty);
+        });
+
+        test('handles multiple links back to the build directory', () async {
+          fs
+              .file('build/nested/app.ios-arm64.symbols')
+              .createSync(recursive: true);
+          // Multiple paths back to the build tree, as in a Flutter workspace.
+          fs
+              .link('build/ios/sentry_flutter')
+              .createSync('/build', recursive: true);
+          fs
+              .link('build/macos/sentry_flutter')
+              .createSync('/build', recursive: true);
+
+          final commands =
+              await runWith('1.0.0', 'symbols_path: build/symbols');
+
+          expect(commands.where((c) => c.endsWith('.symbols')), [
+            '$cli $commonArgs debug-files upload $orgAndProject build/nested/app.ios-arm64.symbols',
+          ]);
+        });
+
         test('emits dart-symbol-map upload command', () async {
           const version = '1.0.0';
           // Create Android symbols and a fake Dart symbol map
