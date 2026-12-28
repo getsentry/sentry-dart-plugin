@@ -15,11 +15,11 @@ jobs:
   cli:
     runs-on: ubuntu-latest
     permissions:
-      contents: write # To commit the update
-      pull-requests: write # To create and update the PR
-      actions: write # To cancel previous runs
+      contents: write # To modify files and create commits
+      pull-requests: write # To create and update pull requests
+      actions: write # To cancel previous workflow runs
     steps:
-      - uses: getsentry/github-workflows/updater@81aaeda66dce00e85113047badc5581f5a8f5540 # 3.6.0
+      - uses: getsentry/github-workflows/updater@81aaeda66dce00e85113047badc5581f5a8f5540 # v3.6.0
         with:
           path: scripts/update-cli.sh
           name: CLI
@@ -27,4 +27,5 @@ jobs:
           pattern: '^cli@(?<version>[0-9.]+)$'
           changelog-path: packages/cli/CHANGELOG.md
           pr-strategy: update
+          changelog-entry: false
           ssh-key: ${{ secrets.CI_DEPLOY_KEY }}
