@@ -12,6 +12,7 @@ import 'package:test/test.dart';
 
 import 'utils/config_file_type.dart';
 import 'utils/config_formatter.dart';
+import 'utils/build_output_fixtures.dart';
 import 'utils/config_writer.dart';
 
 void main() {
@@ -102,7 +103,7 @@ void main() {
           expect(commandLog, [
             '$cli $args debug-files upload $orgAndProject --include-sources $buildDir/app/outputs',
             '$cli $args releases $orgAndProject new $release',
-            '$cli sourcemaps inject $buildDir/web/file.js $orgAndProject',
+            '$cli --log-level debug sourcemaps inject $buildDir/web/file.js $orgAndProject',
             '$cli $args sourcemaps upload --release $release $buildDir/web --ext js --ext map --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../ ./ --ext dart --ignore testdir/**/*.js $orgAndProject',
             '$cli $args releases $orgAndProject set-commits $release --auto --ignore-missing',
             '$cli $args releases $orgAndProject finalize $release'
@@ -132,12 +133,8 @@ void main() {
         test('fails without args and pubspec', () async {
           final exitCode = await plugin.run([]);
           expect(exitCode, 1);
-
-          final commonCommands = [
-            if (!Platform.isWindows) 'chmod +x $cli',
-            '$cli help'
-          ];
-          expect(pm.commandLog, commonCommands);
+          // Invalid settings fail before sentry-cli is downloaded or run.
+          expect(pm.commandLog, isEmpty);
         });
 
         test('defaults', () async {
@@ -151,6 +148,208 @@ void main() {
             '$cli $commonArgs releases $orgAndProject set-commits $release --auto',
             '$cli $commonArgs releases $orgAndProject finalize $release'
           ]);
+        });
+
+        group('proguard', () {
+          const uuid = 'c9fb2840-1f9c-4f08-81fe-6880753f345b';
+          const mapping = '$buildDir/app/outputs/mapping/release/mapping.txt';
+          const mapId = '1bab4a8';
+          // UUID.nameUUIDFromBytes('1bab4a8'.getBytes())
+          const mapIdUuid = '6b578c6e-74aa-3dc4-88ce-0d13d6802d5b';
+          const version = '1.0.0';
+          const release = '$name@$version';
+
+          void writeMapping(String path, String? id, {DateTime? modified}) {
+            final file = fs.file(path)
+              ..createSync(recursive: true)
+              ..writeAsStringSync([
+                '# compiler: R8',
+                if (id != null) '# pg_map_id: $id',
+                'com.example.Foo -> a.a:',
+              ].join('\n'));
+            if (modified != null) {
+              file.setLastModifiedSync(modified);
+            }
+          }
+
+          Iterable<String> uploads(Iterable<String> commandLog) =>
+              commandLog.where((c) => c.contains('upload-proguard'));
+
+          setUp(() {
+            writeMapping(mapping, mapId);
+          });
+
+          test('uploads the mapping under the UUID of its R8 map ID', () async {
+            final commandLog = await runWith(version, '');
+
+            expect(commandLog, [
+              '$cli $commonArgs debug-files upload $orgAndProject $buildDir/app/outputs',
+              '$cli $commonArgs upload-proguard $orgAndProject --uuid $mapIdUuid $mapping',
+              '$cli $commonArgs releases $orgAndProject new $release',
+              '$cli $commonArgs releases $orgAndProject set-commits $release --auto',
+              '$cli $commonArgs releases $orgAndProject finalize $release'
+            ]);
+          });
+
+          test('uploads every variant under its own map ID', () async {
+            const free =
+                '$buildDir/app/outputs/mapping/freeRelease/mapping.txt';
+            writeMapping(free,
+                'f9245ea8f32c0d479b2e12eac7d01f87792e3464ee8d263e8a365d7651196605',
+                modified: DateTime(2026, 1, 2));
+            fs.file(mapping).setLastModifiedSync(DateTime(2026, 1, 1));
+
+            final commandLog = await runWith(version, '');
+
+            expect(uploads(commandLog), [
+              '$cli $commonArgs upload-proguard $orgAndProject --uuid 072e7281-9c81-34d3-8619-c4ae24deb47b $free',
+              '$cli $commonArgs upload-proguard $orgAndProject --uuid $mapIdUuid $mapping',
+            ]);
+          });
+
+          test('uploads a map ID shared by two mappings once', () async {
+            const copy = '$buildDir/app/outputs/mapping/copy/mapping.txt';
+            writeMapping(copy, mapId, modified: DateTime(2020));
+            fs.file(mapping).setLastModifiedSync(DateTime(2026));
+
+            final commandLog = await runWith(version, '');
+
+            expect(uploads(commandLog), [
+              '$cli $commonArgs upload-proguard $orgAndProject --uuid $mapIdUuid $mapping',
+            ]);
+          });
+
+          test('skips a mapping without a map ID', () async {
+            writeMapping(mapping, null);
+
+            final commandLog = await runWith(version, '');
+
+            expect(uploads(commandLog), isEmpty);
+          });
+
+          test(
+              'a failed upload does not stop the other mappings or the release',
+              () async {
+            const free =
+                '$buildDir/app/outputs/mapping/freeRelease/mapping.txt';
+            writeMapping(free,
+                'f9245ea8f32c0d479b2e12eac7d01f87792e3464ee8d263e8a365d7651196605',
+                modified: DateTime(2026, 1, 2));
+            fs.file(mapping).setLastModifiedSync(DateTime(2026, 1, 1));
+            pm.failCommandsContaining = 'upload-proguard';
+
+            final commandLog = await runWith(version, '');
+
+            expect(uploads(commandLog), hasLength(2));
+            expect(
+                commandLog,
+                contains(
+                    '$cli $commonArgs releases $orgAndProject finalize $release'));
+          });
+
+          test('retries a shared map ID with the next mapping after a failure',
+              () async {
+            const copy = '$buildDir/app/outputs/mapping/copy/mapping.txt';
+            writeMapping(copy, mapId, modified: DateTime(2020));
+            fs.file(mapping).setLastModifiedSync(DateTime(2026));
+            pm.failCommandsContaining = 'mapping/release/';
+
+            final commandLog = await runWith(version, '');
+
+            expect(uploads(commandLog), [
+              '$cli $commonArgs upload-proguard $orgAndProject --uuid $mapIdUuid $mapping',
+              '$cli $commonArgs upload-proguard $orgAndProject --uuid $mapIdUuid $copy',
+            ]);
+          });
+
+          test('skips a mapping that is not text and uploads the others',
+              () async {
+            const broken = '$buildDir/app/outputs/mapping/broken/mapping.txt';
+            fs.file(broken)
+              ..createSync(recursive: true)
+              ..writeAsBytesSync(
+                  [0x23, 0x20, 0xff, 0xfe, 0x0a]); // '# ' + invalid UTF-8
+            fs.file(broken).setLastModifiedSync(DateTime(2026, 1, 2));
+            fs.file(mapping).setLastModifiedSync(DateTime(2026, 1, 1));
+
+            final commandLog = await runWith(version, '');
+
+            expect(uploads(commandLog), [
+              '$cli $commonArgs upload-proguard $orgAndProject --uuid $mapIdUuid $mapping',
+            ]);
+            expect(
+                commandLog,
+                contains(
+                    '$cli $commonArgs releases $orgAndProject finalize $release'));
+          });
+
+          test('uploads the mapping at proguard_mapping_path', () async {
+            writeMapping('custom/mapping.txt',
+                'f9245ea8f32c0d479b2e12eac7d01f87792e3464ee8d263e8a365d7651196605');
+            final commandLog = await runWith(
+                version, 'proguard_mapping_path: custom/mapping.txt');
+
+            expect(uploads(commandLog), [
+              '$cli $commonArgs upload-proguard $orgAndProject --uuid 072e7281-9c81-34d3-8619-c4ae24deb47b custom/mapping.txt',
+            ]);
+          });
+
+          test('uploads the only mapping under proguard_uuid', () async {
+            final commandLog = await runWith(version, 'proguard_uuid: $uuid');
+
+            expect(uploads(commandLog), [
+              '$cli $commonArgs upload-proguard $orgAndProject --uuid $uuid $mapping',
+            ]);
+          });
+
+          test('skips proguard_uuid when several mappings are found', () async {
+            const free =
+                '$buildDir/app/outputs/mapping/freeRelease/mapping.txt';
+            writeMapping(free, null, modified: DateTime(2026, 1, 2));
+            fs.file(mapping).setLastModifiedSync(DateTime(2026, 1, 1));
+
+            final commandLog = await runWith(version, 'proguard_uuid: $uuid');
+
+            expect(uploads(commandLog), isEmpty);
+            // The release is still created.
+            expect(
+                commandLog,
+                contains(
+                    '$cli $commonArgs releases $orgAndProject new $release'));
+          });
+
+          test('uploads proguard_mapping_path under proguard_uuid', () async {
+            writeMapping('custom/mapping.txt', null);
+            final commandLog = await runWith(version, '''
+              proguard_uuid: $uuid
+              proguard_mapping_path: custom/mapping.txt
+            ''');
+
+            expect(uploads(commandLog), [
+              '$cli $commonArgs upload-proguard $orgAndProject --uuid $uuid custom/mapping.txt',
+            ]);
+          });
+
+          test('uploads the mapping even if upload_debug_symbols is disabled',
+              () async {
+            final commandLog =
+                await runWith(version, 'upload_debug_symbols: false');
+
+            expect(commandLog.first,
+                '$cli $commonArgs upload-proguard $orgAndProject --uuid $mapIdUuid $mapping');
+          });
+
+          for (final config in [
+            'proguard_uuid: not-a-uuid',
+            'upload_proguard: false',
+            'proguard_uuid: $uuid\nupload_proguard: false',
+          ]) {
+            test('skips the upload with config "$config"', () async {
+              final commandLog = await runWith(version, config);
+
+              expect(uploads(commandLog), isEmpty);
+            });
+          }
         });
 
         test('takes cli-path from binPath arg', () async {
@@ -215,6 +414,18 @@ void main() {
               '$cli $commonArgs releases $orgAndProject finalize $release'
             ]);
           });
+        });
+
+        test('skips finalize when finalize_release is false', () async {
+          const version = '1.0.0';
+          final commandLog = await runWith(version, 'finalize_release: false');
+          const release = '$name@$version';
+
+          expect(commandLog, [
+            '$cli $commonArgs debug-files upload $orgAndProject $buildDir/app/outputs',
+            '$cli $commonArgs releases $orgAndProject new $release',
+            '$cli $commonArgs releases $orgAndProject set-commits $release --auto',
+          ]);
         });
 
         test('emits dart-symbol-map upload command', () async {
@@ -479,14 +690,22 @@ void main() {
               'linux/arm64/release/bundle',
               'macos/Build/Products/Release',
               'macos/Build/Products/Release-anyrandomflavor',
+              'macos/Build/Products/Profile',
+              'macos/Build/Products/Profile-anyrandomflavor',
               'macos/framework/Release',
               'macos/framework/Release-anyrandomflavor',
+              'macos/framework/Profile',
+              'macos/framework/Profile-anyrandomflavor',
               'ios/iphoneos/Runner.app',
               'ios/Release-iphoneos',
               'ios/Release-anyrandomflavor-iphoneos',
+              'ios/Profile-iphoneos',
+              'ios/Profile-anyrandomflavor-iphoneos',
               'ios/archive',
               'ios/framework/Release',
               'ios/framework/Release-anyrandomflavor',
+              'ios/framework/Profile',
+              'ios/framework/Profile-anyrandomflavor',
             ];
             // Alternative output directories from 'root'
             final alternativeOutputDirectories = ['ios/build'];
@@ -516,6 +735,150 @@ void main() {
                       '$cli $commonArgs debug-files upload $orgAndProject $dir'));
             }
           });
+
+          test('uploads a macOS Profile-only build once', () async {
+            fs.directory('$buildDir/app').deleteSync(recursive: true);
+            const products = 'macos/Build/Products';
+            fs
+                .directory('$buildDir/$products/Profile/App.framework.dSYM')
+                .createSync(recursive: true);
+
+            final commandLog =
+                await runWith('1.0.0', 'upload_debug_symbols: true');
+
+            expect(commandLog.where((c) => c.contains('debug-files upload')), [
+              '$cli $commonArgs debug-files upload $orgAndProject $buildDir/$products/Profile'
+            ]);
+          });
+
+          test('skips simulator slices in iOS xcframeworks', () async {
+            fs.directory('$buildDir/app').deleteSync(recursive: true);
+            const frameworks = '$buildDir/ios/framework';
+            for (final mode in ['Release', 'Profile']) {
+              for (final xcframework in ['App', 'Flutter']) {
+                for (final slice in [
+                  '_CodeSignature',
+                  'ios-arm64',
+                  'ios-arm64_x86_64-simulator',
+                ]) {
+                  fs
+                      .directory(
+                          '$frameworks/$mode/$xcframework.xcframework/$slice')
+                      .createSync(recursive: true);
+                }
+                fs
+                    .file(
+                        '$frameworks/$mode/$xcframework.xcframework/Info.plist')
+                    .createSync();
+              }
+            }
+
+            final commandLog =
+                await runWith('1.0.0', 'upload_debug_symbols: true');
+
+            String upload(String mode) =>
+                '$cli $commonArgs debug-files upload $orgAndProject '
+                '$frameworks/$mode/App.xcframework/ios-arm64 '
+                '$frameworks/$mode/Flutter.xcframework/ios-arm64';
+            expect(commandLog.where((c) => c.contains('debug-files upload')),
+                unorderedEquals([upload('Release'), upload('Profile')]));
+          });
+
+          test('ignores Apple Debug and simulator builds', () async {
+            fs.directory('$buildDir/app').deleteSync(recursive: true);
+            for (final dir in [
+              'macos/Build/Products/Debug',
+              'macos/framework/Debug',
+              'ios/Debug-iphoneos',
+              'ios/Profile-iphonesimulator',
+              'ios/framework/Debug',
+            ]) {
+              fs
+                  .directory('$buildDir/$dir/App.framework.dSYM')
+                  .createSync(recursive: true);
+            }
+
+            final commandLog =
+                await runWith('1.0.0', 'upload_debug_symbols: true');
+
+            expect(commandLog.where((c) => c.contains('debug-files upload')),
+                isEmpty);
+          });
+        });
+
+        group('release from build outputs', () {
+          late BuildOutputFixtures outputs;
+          const pubspecVersion = '1.2.0+42';
+          const pubspecRelease = '$name@$pubspecVersion';
+
+          List<String> releaseCommands(String release) => [
+                '$cli $commonArgs debug-files upload $orgAndProject $buildDir/app/outputs',
+                '$cli $commonArgs releases $orgAndProject new $release',
+                '$cli $commonArgs releases $orgAndProject set-commits $release --auto',
+                '$cli $commonArgs releases $orgAndProject finalize $release',
+              ];
+
+          setUp(() {
+            outputs = BuildOutputFixtures(fs);
+          });
+
+          test('is used for every release command', () async {
+            // flutter build appbundle --build-name=2.0.0 --build-number=56
+            outputs.appBundle(
+                manifest:
+                    bundleManifest(versionName: '2.0.0', versionCode: 56));
+            final commandLog = await runWith(pubspecVersion, '');
+            expect(commandLog, releaseCommands('com.example.shop@2.0.0+56'));
+          });
+
+          test('does not replace a configured release', () async {
+            outputs.appBundle(manifest: bundleManifest());
+            final commandLog =
+                await runWith(pubspecVersion, 'release: custom@1.0.0');
+            expect(commandLog, releaseCommands('custom@1.0.0'));
+          });
+
+          test('keeps the previous release name with a configured name',
+              () async {
+            outputs.appBundle(manifest: bundleManifest());
+            final commandLog = await runWith(pubspecVersion, 'name: $name');
+            expect(commandLog, releaseCommands(pubspecRelease));
+          });
+
+          test('keeps the previous release with a configured name and version',
+              () async {
+            outputs.appBundle(
+                manifest:
+                    bundleManifest(versionName: '2.0.0', versionCode: 56));
+            final commandLog = await runWith(
+                pubspecVersion, 'name: $name\nversion: $pubspecVersion');
+            expect(commandLog, releaseCommands(pubspecRelease));
+          });
+
+          test('falls back to the previous release when outputs disagree',
+              () async {
+            outputs.appBundle(manifest: bundleManifest());
+            outputs.appBundle(
+                variant: 'stagingRelease',
+                manifest: bundleManifest(package: 'com.example.shop.staging'));
+            final commandLog = await runWith(pubspecVersion, '');
+            expect(commandLog, releaseCommands(pubspecRelease));
+          });
+
+          test('keeps the previous release for web source maps', () async {
+            outputs.appBundle(manifest: bundleManifest());
+            final commandLog = await runWith(pubspecVersion, '''
+              upload_debug_symbols: false
+              upload_source_maps: true
+            ''');
+            expect(commandLog, [
+              '$cli $commonArgs releases $orgAndProject new $pubspecRelease',
+              '$cli sourcemaps inject build/web/file.js $orgAndProject',
+              '$cli $commonArgs sourcemaps upload --release $pubspecRelease --dist 42 $buildDir/web --ext js --ext map --strip-prefix ../../Documents --strip-prefix ../../../../ --strip-prefix ../../ --strip-prefix ../ $orgAndProject',
+              '$cli $commonArgs releases $orgAndProject set-commits $pubspecRelease --auto',
+              '$cli $commonArgs releases $orgAndProject finalize $pubspecRelease'
+            ]);
+          });
         });
       });
     }
@@ -525,6 +888,9 @@ void main() {
 class MockProcessManager implements ProcessManager {
   final commandLog = <String>[];
   final commandEnvironmentLog = <Map<String, String>?>[];
+
+  /// Started commands containing this exit with code 1.
+  String? failCommandsContaining;
 
   @override
   bool canRun(executable, {String? workingDirectory}) => true;
@@ -567,13 +933,19 @@ class MockProcessManager implements ProcessManager {
     commandLog.add(command.join(' '));
     commandEnvironmentLog.add(
         environment == null ? null : Map<String, String>.from(environment));
-    return Future.value(MockProcess());
+    final fail = failCommandsContaining != null &&
+        command.join(' ').contains(failCommandsContaining!);
+    return Future.value(MockProcess(fail ? 1 : 0));
   }
 }
 
 class MockProcess implements Process {
+  final int _exitCode;
+
+  MockProcess([this._exitCode = 0]);
+
   @override
-  Future<int> get exitCode => Future.value(0);
+  Future<int> get exitCode => Future.value(_exitCode);
 
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {

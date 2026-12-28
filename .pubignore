@@ -1,3 +1,5 @@
 .craft.yml
 integration-test
 scripts
+AGENTS.md
+CLAUDE.md

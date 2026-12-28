@@ -1,5 +1,100 @@
 # Changelog
 
+## 3.9.0
+
+> [!IMPORTANT]
+> On Android and iOS, the plugin now reads the release name and dist from the compiled build outputs (APK, AAB, `.app`, `.xcarchive` and IPA) instead of `pubspec.yaml` when it can detect them. The release now matches what `sentry_flutter` reports: `<application ID or bundle identifier>@<version>+<build number>`, including flavor suffixes and `--build-name` and `--build-number` overrides. This fixes releases that never received events, and commits that were associated with a release the app never reported.
+>
+> For example, `shop@1.2.0+42` becomes `com.example.shop@1.2.0+42`.
+>
+> If you rely on the previous naming in CI scripts, a custom `options.release` in your SDK setup, or release-based filters and alerts, set `name` to the name in your `pubspec.yaml`:
+>
+> ```yaml
+> sentry:
+>   name: shop # the name in your pubspec.yaml
+> ```
+>
+> This produces `shop@1.2.0+42` again without hardcoding the version. The version and build number come from the build, so they only differ from `pubspec.yaml` if you pass `--build-name` or `--build-number`. Setting both `name` and `version` keeps the previous behavior exactly.
+>
+> An explicit `release` or `SENTRY_RELEASE` still takes precedence, and so do `version` and `dist`/`SENTRY_DIST`. If the build outputs are missing, unreadable or disagree (for example split APKs, which have one version code per ABI), the plugin keeps the previous release and prints a warning. Web and desktop builds are unchanged.
+
+### Features
+
+- Detect the release and dist of Android and iOS builds from their compiled build outputs, so they match the release `sentry_flutter` reports ([#459](https://github.com/getsentry/sentry-dart-plugin/issues/459)) by @buenaflor with @sentry-junior in [#460](https://github.com/getsentry/sentry-dart-plugin/pull/460)
+
+### Fixes
+
+- Handle --help, --version, and invalid arguments before setup by @lucas-zimerman with @claude in [#455](https://github.com/getsentry/sentry-dart-plugin/pull/455)
+- Upload dSYMs from Apple Profile builds by @lucas-zimerman in [#462](https://github.com/getsentry/sentry-dart-plugin/pull/462)
+
+### Internal Changes
+
+- (release) Bump craft to 3.22.0 by @buenaflor with @sentry-junior in [#468](https://github.com/getsentry/sentry-dart-plugin/pull/468)
+
+## 3.8.0
+
+### Features
+
+- Warn about options removed or changed in v4 by @sentry-junior in [#454](https://github.com/getsentry/sentry-dart-plugin/pull/454)
+- Auto-detect the Dart obfuscation map by @buenaflor with @sentry-junior in [#453](https://github.com/getsentry/sentry-dart-plugin/pull/453)
+
+### Fixes
+
+- Keep the Dart obfuscation map unchanged during upload by @buenaflor with @sentry-junior in [#456](https://github.com/getsentry/sentry-dart-plugin/pull/456)
+
+### Internal Changes
+
+- Add AGENTS.md for coding agents by @buenaflor with @sentry-junior in [#458](https://github.com/getsentry/sentry-dart-plugin/pull/458)
+
+## 3.7.0
+
+### Features
+
+- Upload Android ProGuard/R8 mappings, so Java and Kotlin frames are deobfuscated without the Sentry Android Gradle Plugin by @lucas-zimerman in [#426](https://github.com/getsentry/sentry-dart-plugin/pull/426)
+  - On by default, with no extra build step: run `dart run sentry_dart_plugin` after your release build as usual. Each flavor's mapping is matched to its build automatically. If a mapping upload fails, the plugin reports the failure and continues the release.
+  - Automatic matching needs `sentry_flutter` 10.8.0 or newer and an R8 build, which Android Gradle Plugin uses by default. Mappings without an R8 map ID, such as from DexGuard or the standalone ProGuard tool, are skipped.
+  - To upload under a fixed UUID instead, set `proguard_uuid` (or `SENTRY_PROGUARD_UUID`) to the value of `SentryFlutterOptions.proguardUuid`, plus `proguard_mapping_path` if your build has several mappings. This works with any minifier and with older `sentry_flutter` versions.
+  - Set `upload_proguard: false` to turn the upload off, for example if you already use the Sentry Android Gradle Plugin.
+- Improve terminal output for uploads and failures by @buenaflor in [#428](https://github.com/getsentry/sentry-dart-plugin/pull/428)
+  - The default output shows the release, each upload's result, and the final release status. Warnings and failures go to stderr.
+  - `log_level` now also controls the plugin's own output. `info` adds configuration overrides, and `debug` adds resolved settings and sanitized sentry-cli commands.
+
+## 3.6.0
+
+> [!IMPORTANT]
+> This release bundles [Sentry CLI v3](https://github.com/getsentry/sentry-cli/blob/master/CHANGELOG.md#300). Sentry SaaS users don't need to change anything.
+>
+> **Self-hosted** users need Sentry 24.11.1 or newer. If your Sentry URL is only set in `.sentryclirc`, also set `url` in the plugin config or `SENTRY_URL`, otherwise uploads go to sentry.io.
+>
+> To stay on Sentry CLI v2, set `sentry_cli_version: 2.58.6` and delete the cached `sentry-cli` binary in `.dart_tool/pub/bin/sentry_dart_plugin/` (or your `bin_dir`).
+>
+
+### Fixes
+
+- (cli) Fail on bad Sentry CLI downloads and deflake download tests by @buenaflor with @sentry-junior in [#422](https://github.com/getsentry/sentry-dart-plugin/pull/422)
+
+### Dependencies
+
+- Bump sentry-cli from v2.58.6 to v3.8.2 ([changelog](https://github.com/getsentry/sentry-cli/blob/master/CHANGELOG.md#382), [diff](https://github.com/getsentry/sentry-cli/compare/2.58.6...3.8.2)) by @lucas-zimerman and @claude in [#423](https://github.com/getsentry/sentry-dart-plugin/pull/423)
+  - **Self-hosted:** Sentry CLI v3 officially supports Sentry 24.11.1 and newer. If your Sentry URL is only set in `.sentryclirc`, also set `url` in the plugin config or `SENTRY_URL`, otherwise uploads go to sentry.io.
+  - **Staying on v2:** set `sentry_cli_version: 2.58.6` and delete the cached `sentry-cli` binary in `.dart_tool/pub/bin/sentry_dart_plugin/`.
+  - `legacy_web_symbolication` now uploads with `sourcemaps upload --release`. Uploaded artifacts are unchanged.
+
+## 3.5.0
+
+### Features
+
+- Add finalize_release option to skip finalizing the release by @landenai with @sentry-junior in [#420](https://github.com/getsentry/sentry-dart-plugin/pull/420)
+
+### Internal Changes
+
+- (deps) Pin lints bound and release-comment action SHA by @buenaflor and @cursoragent in [#415](https://github.com/getsentry/sentry-dart-plugin/pull/415)
+- (release) Bump craft to 3.9.0 and update config by @BYK with @sentry-junior in [#419](https://github.com/getsentry/sentry-dart-plugin/pull/419)
+- Remove disabled changelog-preview workflow by @oioki and @claude in [#416](https://github.com/getsentry/sentry-dart-plugin/pull/416)
+- Add AI Use section to CONTRIBUTING.md by @christophaigner with @sentry-junior in [#413](https://github.com/getsentry/sentry-dart-plugin/pull/413)
+- Pin GitHub Actions to full-length commit SHAs by @joshuarli in [#385](https://github.com/getsentry/sentry-dart-plugin/pull/385)
+- Remove Danger workflow and add changelog policy by @buenaflor, @codex and @cursoragent in [#405](https://github.com/getsentry/sentry-dart-plugin/pull/405)
+
 ## 3.4.0
 
 ### Dependencies
