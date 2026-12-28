@@ -22,4 +22,5 @@ jobs:
           path: scripts/update-cli.sh
           name: CLI
           pr-strategy: update
+          changelog-entry: false
           ssh-key: ${{ secrets.CI_DEPLOY_KEY }}
