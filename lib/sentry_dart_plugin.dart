@@ -399,68 +399,44 @@ class SentryDartPlugin {
 
   /// Collect only regular files, applying the same exclusions to the module,
   /// its map and the generated runtime before modifying or staging any files.
-  Future<List<File>> _collectWebFiles(List<String> extensions) async {
+  Future<_WebBuild> _collectWebFiles() async {
     final fs = injector.get<FileSystem>();
     final webDir = fs.directory(_configuration.webBuildFilesFolder);
+    final build = _WebBuild(_configuration.ignoreWebSourcePaths);
+    if (!await webDir.exists()) return build;
 
-    // Fast-fail if the directory doesn’t exist.
-    if (!await webDir.exists()) {
-      return <File>[];
-    }
-
-    // Compile ignore globs once instead of on every iteration.
     final ignoreGlobs =
         _configuration.ignoreWebSourcePaths.map((p) => Glob(p)).toList();
-
-    bool shouldIgnore(String absolute, String relative) =>
-        ignoreGlobs.any((g) => g.matches(absolute) || g.matches(relative));
-
-    final results = <File>[];
-
+    const extensions = ['.js', '.js.map', '.wasm', '.wasm.map', '.mjs'];
     await for (final entity
         in webDir.list(recursive: true, followLinks: false)) {
       if (entity is! File) continue;
-
       final path = entity.path;
       if (!extensions.any(path.toLowerCase().endsWith)) continue;
-
-      final relative = fs.path
-          .relative(path, from: _configuration.webBuildFilesFolder)
-          .replaceAll(r'\', '/');
-
-      if (!shouldIgnore(path, relative)) {
-        results.add(entity);
-      } else {
+      final relative =
+          fs.path.relative(path, from: webDir.path).replaceAll(r'\', '/');
+      if (ignoreGlobs.any((g) => g.matches(path) || g.matches(relative))) {
+        // The CLI checks ignores against the module, then opens its sibling
+        // map directly. Excluding a map must also exclude its module.
+        if (relative.endsWith('.wasm.map')) {
+          build.ignores.add(fs.path.withoutExtension(relative));
+        }
         Log.current
             .debug('Ignoring $relative (matched ignore_web_source_paths)');
+      } else {
+        build.files[path] = entity;
       }
     }
-
-    return results;
+    return build;
   }
 
-  Future<List<File>> _findAllSourceMapFiles() => _collectWebFiles(['.js.map']);
-
-  // The CLI pairs each Wasm module with a sibling .wasm.map. Exclude
-  // standalone renderer binaries and pairs with an ignored file.
-  Iterable<File> _wasmModules(Map<String, File> files) =>
-      files.values.where((file) =>
-          file.path.endsWith('.wasm') && files.containsKey('${file.path}.map'));
-
-  Future<bool> _injectDebugIds(SourceMapWarnings warnings) async {
-    final files = await _collectWebFiles(['.js', '.wasm', '.wasm.map', '.mjs']);
-    final byPath = {for (final file in files) file.path: file};
-    final modules = _wasmModules(byPath);
-    if (modules.isEmpty &&
-        !files.any((f) => f.path.toLowerCase().endsWith('.js'))) {
-      return false;
-    }
-
+  Future<void> _injectDebugIds(
+      _WebBuild build, SourceMapWarnings warnings) async {
     final params = [
       'sourcemap',
       'inject',
       _configuration.webBuildFilesFolder,
-      ..._ignoreWebSourcePathsArgs(),
+      ...build.ignoreArgs,
       ..._configuration.logLevelArgs(),
     ];
 
@@ -468,12 +444,11 @@ class SentryDartPlugin {
         'Inject debug IDs in ${_configuration.webBuildFilesFolder}', params,
         formatWarning: warnings.duringInjection);
 
-    for (final module in modules) {
+    for (final module in build.wasmModules) {
       if (module.basename != 'main.dart.wasm') continue;
-      final loader = byPath[module.parent.childFile('main.dart.mjs').path];
+      final loader = build.files[module.parent.childFile('main.dart.mjs').path];
       if (loader != null) await _registerWasmDebugId(module, loader);
     }
-    return true;
   }
 
   static final _wasmId =
@@ -507,14 +482,7 @@ class SentryDartPlugin {
     if (updated != contents) await loader.writeAsString(updated);
   }
 
-  List<String> _ignoreWebSourcePathsArgs() => [
-        for (final pattern in _configuration.ignoreWebSourcePaths) ...[
-          '--ignore',
-          pattern,
-        ],
-      ];
-
-  Future<void> _uploadSourceMaps(
+  Future<void> _uploadSourceMaps(_WebBuild build,
       {required String release,
       required String? dist,
       required SourceMapWarnings warnings}) async {
@@ -529,8 +497,7 @@ class SentryDartPlugin {
     _addWait(params);
     _addUrlPrefix(params);
 
-    final sourceMapFiles = await _findAllSourceMapFiles();
-    final prefixesToStrip = await _extractPrefixesToStrip(sourceMapFiles);
+    final prefixesToStrip = await _extractPrefixesToStrip(build.jsMaps);
 
     if (prefixesToStrip.isEmpty) {
       Log.current.debug('No prefixes to strip found in source maps.');
@@ -541,11 +508,11 @@ class SentryDartPlugin {
       params.add(prefix);
     }
 
-    params.addAll(_ignoreWebSourcePathsArgs());
+    params.addAll(build.ignoreArgs);
     params.addAll(_configuration.logLevelArgs());
     params.addAll(_configuration.orgProjectArgs());
 
-    await _uploadWebFiles(params, warnings);
+    await _uploadWebFiles(build, params, warnings);
   }
 
   /// Runs `sentry sourcemap upload` on the web build folder with [params].
@@ -553,7 +520,7 @@ class SentryDartPlugin {
   /// For source context we embed Dart sources in temporary copies of JS maps.
   /// The CLI uploads Wasm modules and their maps separately from JS bundles.
   Future<void> _uploadWebFiles(
-      List<String> params, SourceMapWarnings warnings) async {
+      _WebBuild build, List<String> params, SourceMapWarnings warnings) async {
     if (!_configuration.uploadSources) {
       await _runWebUpload([
         'sourcemap',
@@ -564,7 +531,7 @@ class SentryDartPlugin {
       return;
     }
 
-    final stagingDir = await _stageWebFilesWithDartSources();
+    final stagingDir = await _stageWebFilesWithDartSources(build);
     try {
       await _runWebUpload(
           ['sourcemap', 'upload', stagingDir.path, ...params], warnings);
@@ -578,7 +545,7 @@ class SentryDartPlugin {
   /// Copies JS files, Wasm modules and source maps from the web build to a
   /// temporary folder, and embeds each Dart source under the project root
   /// that a map references into that map's `sourcesContent`.
-  Future<Directory> _stageWebFilesWithDartSources() async {
+  Future<Directory> _stageWebFilesWithDartSources(_WebBuild build) async {
     final fs = injector.get<FileSystem>();
     final webDir = fs.directory(_configuration.webBuildFilesFolder).absolute;
     final projectRoot = fs.currentDirectory.absolute.path;
@@ -592,23 +559,19 @@ class SentryDartPlugin {
       return target;
     }
 
-    final files = await _collectWebFiles([
-      '.js',
-      if (!_configuration.legacyWebSymbolication) ...['.wasm', '.wasm.map'],
-    ]);
-    final byPath = {for (final file in files) file.path: file};
-    for (final file
-        in files.where((f) => f.path.toLowerCase().endsWith('.js'))) {
+    for (final file in build.jsFiles) {
       await file.copy((await stagedCopyOf(file)).path);
     }
-    for (final module in _wasmModules(byPath)) {
-      final map = byPath['${module.path}.map']!;
-      await module.copy((await stagedCopyOf(module)).path);
-      await map.copy((await stagedCopyOf(map)).path);
+    if (!_configuration.legacyWebSymbolication) {
+      for (final module in build.wasmModules) {
+        final map = build.files['${module.path}.map']!;
+        await module.copy((await stagedCopyOf(module)).path);
+        await map.copy((await stagedCopyOf(map)).path);
+      }
     }
 
     var embedded = 0;
-    for (final mapFile in await _findAllSourceMapFiles()) {
+    for (final mapFile in build.jsMaps) {
       final content = await mapFile.readAsString();
       final staged = await stagedCopyOf(mapFile);
       Object? sourceMap;
@@ -671,7 +634,7 @@ class SentryDartPlugin {
   /// - Paths leading up to Flutter source references
   /// - General relative path prefixes like '../', '../../', etc.
   Future<List<String>> _extractPrefixesToStrip(
-      List<File> sourceMapFiles) async {
+      Iterable<File> sourceMapFiles) async {
     final Set<String> flutterPrefixes = {};
     final Set<String> parentDirPrefixes = {};
     const flutterFragment = '/flutter/packages/flutter/lib/src/';
@@ -745,16 +708,18 @@ class SentryDartPlugin {
 
     final warnings = SourceMapWarnings(injector.get<FileSystem>(),
         [_configuration.webBuildFilesFolder], _webUrlPrefix);
-    await _uploadWebFiles(params, warnings);
+    await _uploadWebFiles(await _collectWebFiles(), params, warnings);
   }
 
   Future<void> _executeCliForSourceMaps(
       {required String release, required String? dist}) async {
     final warnings = SourceMapWarnings(injector.get<FileSystem>(),
         [_configuration.webBuildFilesFolder], _webUrlPrefix);
-    final debugIdInjectionSucceeded = await _injectDebugIds(warnings);
-    if (debugIdInjectionSucceeded) {
-      await _uploadSourceMaps(release: release, dist: dist, warnings: warnings);
+    final build = await _collectWebFiles();
+    if (build.jsFiles.isNotEmpty || build.wasmModules.isNotEmpty) {
+      await _injectDebugIds(build, warnings);
+      await _uploadSourceMaps(build,
+          release: release, dist: dist, warnings: warnings);
     } else {
       final directory = _configuration.webBuildFilesFolder;
       final exists =
@@ -829,4 +794,25 @@ class SentryDartPlugin {
   void _addWait(List<String> params) {
     params.add(_configuration.waitForProcessing ? '--wait' : '--no-wait');
   }
+}
+
+/// A single snapshot of the paths used for injection, staging and upload.
+class _WebBuild {
+  _WebBuild(List<String> patterns) : ignores = {...patterns};
+
+  final files = <String, File>{};
+  final Set<String> ignores;
+
+  Iterable<File> get jsFiles =>
+      files.values.where((f) => f.path.toLowerCase().endsWith('.js'));
+  Iterable<File> get jsMaps =>
+      files.values.where((f) => f.path.toLowerCase().endsWith('.js.map'));
+
+  // Flutter ships standalone renderer modules that have no source maps.
+  Iterable<File> get wasmModules => files.values.where((file) =>
+      file.path.endsWith('.wasm') && files.containsKey('${file.path}.map'));
+
+  List<String> get ignoreArgs => [
+        for (final pattern in ignores) ...['--ignore', pattern],
+      ];
 }

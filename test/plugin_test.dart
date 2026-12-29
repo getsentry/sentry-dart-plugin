@@ -229,9 +229,17 @@ void main() {
           });
 
           test('preserves JS uploads when the Wasm map is ignored', () async {
-            final commands = await runWith('1.0.0',
-                '$config            ignore_web_source_paths: [main.dart.wasm.map]\n');
-            expect(commands.any((c) => c.contains('sourcemap upload')), isTrue);
+            final commands = await runWith('1.0.0', '''
+              upload_debug_symbols: false
+              upload_source_maps: true
+              upload_sources: false
+              ignore_web_source_paths: [main*.wasm.map]
+            ''');
+            for (final operation in ['inject', 'upload']) {
+              final command = commands
+                  .singleWhere((c) => c.contains('sourcemap $operation'));
+              expect(command, contains('--ignore main.dart.wasm'));
+            }
             expect(
                 commands.any((c) => c.contains('debug-files check')), isFalse);
             expect(loader.readAsStringSync(), 'export {};');
