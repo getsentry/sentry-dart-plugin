@@ -527,6 +527,8 @@ class SentryDartPlugin {
         'upload',
         _configuration.webBuildFilesFolder,
         ...params,
+        // --no-rewrite still uploads Wasm modules with an existing build ID.
+        if (_configuration.legacyWebSymbolication) ...['--ignore', '*.wasm'],
       ], warnings);
       return;
     }
