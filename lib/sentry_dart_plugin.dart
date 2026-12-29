@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io' show Platform, stdout;
 
+import 'src/cli/debug_id.dart';
 import 'src/cli/run.dart';
 
 import 'package:file/file.dart';
@@ -396,21 +397,15 @@ class SentryDartPlugin {
         : 'Commit association completed.');
   }
 
-  /// Returns every file inside [_configuration.webBuildFilesFolder] whose
-  /// path ends with [extension] **and** is *not* matched by an ignore glob.
-  ///
-  /// The generic type `T` lets the caller decide what they want back
-  /// (e.g. `String` path vs. `File` object).
-  Future<List<T>> _collectWebFiles<T>({
-    required String extension,
-    required T Function(File) builder,
-  }) async {
+  /// Collect only regular files, applying the same exclusions to the module,
+  /// its map and the generated runtime before modifying or staging any files.
+  Future<List<File>> _collectWebFiles(List<String> extensions) async {
     final fs = injector.get<FileSystem>();
     final webDir = fs.directory(_configuration.webBuildFilesFolder);
 
     // Fast-fail if the directory doesn’t exist.
     if (!await webDir.exists()) {
-      return <T>[];
+      return <File>[];
     }
 
     // Compile ignore globs once instead of on every iteration.
@@ -420,21 +415,21 @@ class SentryDartPlugin {
     bool shouldIgnore(String absolute, String relative) =>
         ignoreGlobs.any((g) => g.matches(absolute) || g.matches(relative));
 
-    final results = <T>[];
+    final results = <File>[];
 
     await for (final entity
         in webDir.list(recursive: true, followLinks: false)) {
       if (entity is! File) continue;
 
       final path = entity.path;
-      if (!path.toLowerCase().endsWith(extension)) continue;
+      if (!extensions.any(path.toLowerCase().endsWith)) continue;
 
       final relative = fs.path
           .relative(path, from: _configuration.webBuildFilesFolder)
           .replaceAll(r'\', '/');
 
       if (!shouldIgnore(path, relative)) {
-        results.add(builder(entity));
+        results.add(entity);
       } else {
         Log.current
             .debug('Ignoring $relative (matched ignore_web_source_paths)');
@@ -444,19 +439,20 @@ class SentryDartPlugin {
     return results;
   }
 
-  Future<List<String>> _findAllJsFilePaths() => _collectWebFiles<String>(
-        extension: '.js',
-        builder: (file) => file.path,
-      );
+  Future<List<File>> _findAllSourceMapFiles() => _collectWebFiles(['.js.map']);
 
-  Future<List<File>> _findAllSourceMapFiles() => _collectWebFiles<File>(
-        extension: '.js.map',
-        builder: (file) => file.absolute,
-      );
+  // The CLI pairs each Wasm module with a sibling .wasm.map. Exclude
+  // standalone renderer binaries and pairs with an ignored file.
+  Iterable<File> _wasmModules(Map<String, File> files) =>
+      files.values.where((file) =>
+          file.path.endsWith('.wasm') && files.containsKey('${file.path}.map'));
 
   Future<bool> _injectDebugIds(SourceMapWarnings warnings) async {
-    final jsFilePaths = await _findAllJsFilePaths();
-    if (jsFilePaths.isEmpty) {
+    final files = await _collectWebFiles(['.js', '.wasm', '.wasm.map', '.mjs']);
+    final byPath = {for (final file in files) file.path: file};
+    final modules = _wasmModules(byPath);
+    if (modules.isEmpty &&
+        !files.any((f) => f.path.toLowerCase().endsWith('.js'))) {
       return false;
     }
 
@@ -471,7 +467,44 @@ class SentryDartPlugin {
     await _executeAndLog(
         'Inject debug IDs in ${_configuration.webBuildFilesFolder}', params,
         formatWarning: warnings.duringInjection);
+
+    for (final module in modules) {
+      if (module.basename != 'main.dart.wasm') continue;
+      final loader = byPath[module.parent.childFile('main.dart.mjs').path];
+      if (loader != null) await _registerWasmDebugId(module, loader);
+    }
     return true;
+  }
+
+  static final _wasmId =
+      RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$');
+
+  /// Flutter imports this module before invoking the Dart entrypoint. Publishing
+  /// the ID here avoids downloading the Wasm binary again at runtime.
+  Future<void> _registerWasmDebugId(File module, File loader) async {
+    final lookup = await fetchDebugId(
+      processManager: injector.get<ProcessManager>(),
+      cliPath: _configuration.cliPath!,
+      debugFilePath: module.path,
+      logLevel: _configuration.cliLogLevel,
+    );
+    final id = lookup.id;
+    if (id == null || !_wasmId.hasMatch(id)) {
+      Log.current.warn(
+          'Could not register the Wasm debug ID for ${module.path}: '
+          '${lookup.reason ?? "invalid build ID"}. Use Sentry CLI 4.9.0 or newer.');
+      return;
+    }
+
+    final contents = await loader.readAsString();
+    final line = 'globalThis._sentryDartWasmDebugId = "$id";';
+    final previous = RegExp(
+        r'^globalThis\._sentryDartWasmDebugId = "[0-9a-f-]+";$',
+        multiLine: true);
+    final updated = previous.hasMatch(contents)
+        ? contents.replaceFirst(previous, line)
+        : '$contents\n$line\n';
+    if (updated != contents) await loader.writeAsString(updated);
   }
 
   List<String> _ignoreWebSourcePathsArgs() => [
@@ -517,10 +550,8 @@ class SentryDartPlugin {
 
   /// Runs `sentry sourcemap upload` on the web build folder with [params].
   ///
-  /// Sentry CLI v4 uploads only JS files and their source maps. To upload the
-  /// Dart sources too, the maps are copied to a temporary folder with the
-  /// sources embedded as `sourcesContent`, and that folder is uploaded. The
-  /// maps in the build folder stay unchanged.
+  /// For source context we embed Dart sources in temporary copies of JS maps.
+  /// The CLI uploads Wasm modules and their maps separately from JS bundles.
   Future<void> _uploadWebFiles(
       List<String> params, SourceMapWarnings warnings) async {
     if (!_configuration.uploadSources) {
@@ -544,7 +575,7 @@ class SentryDartPlugin {
 
   static final _parentDirPattern = RegExp(r'^(?:\.\./)+');
 
-  /// Copies the JS files and source maps of the web build folder to a
+  /// Copies JS files, Wasm modules and source maps from the web build to a
   /// temporary folder, and embeds each Dart source under the project root
   /// that a map references into that map's `sourcesContent`.
   Future<Directory> _stageWebFilesWithDartSources() async {
@@ -561,12 +592,19 @@ class SentryDartPlugin {
       return target;
     }
 
-    final jsFiles = await _collectWebFiles<File>(
-      extension: '.js',
-      builder: (file) => file,
-    );
-    for (final file in jsFiles) {
+    final files = await _collectWebFiles([
+      '.js',
+      if (!_configuration.legacyWebSymbolication) ...['.wasm', '.wasm.map'],
+    ]);
+    final byPath = {for (final file in files) file.path: file};
+    for (final file
+        in files.where((f) => f.path.toLowerCase().endsWith('.js'))) {
       await file.copy((await stagedCopyOf(file)).path);
+    }
+    for (final module in _wasmModules(byPath)) {
+      final map = byPath['${module.path}.map']!;
+      await module.copy((await stagedCopyOf(module)).path);
+      await map.copy((await stagedCopyOf(map)).path);
     }
 
     var embedded = 0;
@@ -721,8 +759,9 @@ class SentryDartPlugin {
       final directory = _configuration.webBuildFilesFolder;
       final exists =
           await injector.get<FileSystem>().directory(directory).exists();
-      final reason =
-          exists ? 'no matching JavaScript files' : 'directory does not exist';
+      final reason = exists
+          ? 'no matching JavaScript files or Wasm source maps'
+          : 'directory does not exist';
       final hint = exists
           ? 'Check the build output and ignore_web_source_paths.'
           : 'Build the web app first, or check build_path and web_build_path.';

@@ -5,6 +5,7 @@ import 'package:process/process.dart';
 import 'package:sentry_dart_plugin/src/utils/sentry_cli_args.dart';
 
 import '../configuration.dart';
+import '../cli/debug_id.dart';
 import '../cli/run.dart';
 import '../utils/injector.dart';
 import '../utils/log.dart';
@@ -56,7 +57,7 @@ class DartSymbolMapUploader {
 
     try {
       for (final String debugFilePath in debugFilePaths) {
-        final lookup = await _fetchDebugId(
+        final lookup = await fetchDebugId(
           processManager: processManager,
           cliPath: cliPath,
           logLevel: config.cliLogLevel,
@@ -128,58 +129,6 @@ class DartSymbolMapUploader {
       .split(RegExp(r'[/\\]'))
       .lastWhere((part) => part.isNotEmpty, orElse: () => path);
 
-  /// Returns the debug id for the given [debugFilePath] by invoking:
-  ///   sentry debug-files check --json /debug_file_path
-  /// Returns the debug ID, or why it could not be read.
-  static Future<_DebugIdLookup> _fetchDebugId({
-    required ProcessManager processManager,
-    required String cliPath,
-    required String debugFilePath,
-    required String? logLevel,
-  }) async {
-    _DebugIdLookup unresolved(String reason) => _DebugIdLookup(reason: reason);
-    try {
-      final stdoutBuffer = StringBuffer();
-      await runCli(
-          processManager,
-          [
-            cliPath,
-            if (logLevel != null) ...['--log-level', logLevel],
-            'debug-files',
-            'check',
-            '--json',
-            debugFilePath,
-          ],
-          operation: 'Read debug ID for $debugFilePath',
-          jsonOutput: stdoutBuffer);
-      final String output = stdoutBuffer.toString().trim();
-      if (output.isEmpty) return unresolved('sentry-cli printed no output');
-
-      final dynamic decoded = jsonDecode(output);
-      if (decoded is! Map<String, dynamic>) {
-        return unresolved('unexpected JSON from sentry-cli');
-      }
-
-      final objects = decoded['objects'];
-      if (objects is List && objects.isNotEmpty) {
-        final first = objects.first;
-        if (first is Map) {
-          final id = first['debugId'];
-          if (id is String && id.isNotEmpty) return _DebugIdLookup(id: id);
-        }
-      }
-      return unresolved('no debug ID in sentry-cli output');
-    } on CliFailure catch (e) {
-      return unresolved(e.cause == null
-          ? e.message
-          : 'sentry-cli exit ${e.code} (${e.cause})');
-    } on FormatException {
-      return unresolved('invalid JSON from sentry-cli');
-    } catch (e) {
-      return unresolved('$e');
-    }
-  }
-
   static const _debugIdMarker = 'SENTRY_DEBUG_ID_MARKER';
 
   /// Reads the Dart symbol map at [mapPath] and returns its entries without a
@@ -235,11 +184,4 @@ class DartSymbolMapUploader {
     await copy.writeAsString(jsonEncode(contents));
     return copy.path;
   }
-}
-
-class _DebugIdLookup {
-  _DebugIdLookup({this.id, this.reason});
-
-  final String? id;
-  final String? reason;
 }

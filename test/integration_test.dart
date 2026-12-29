@@ -214,6 +214,18 @@ void main() async {
                   'POST /api/0/organizations/sentry-sdks/artifactbundle/assemble/')));
           // `sentry sourcemap inject` prints each file with its debug id.
           expect(pluginOutput, anyElement(contains('main.dart.js → ')));
+          final loader = await File('${appDir.path}/build/web/main.dart.mjs')
+              .readAsString();
+          final id =
+              RegExp(r'globalThis\._sentryDartWasmDebugId = "([0-9a-f-]+)";')
+                  .allMatches(loader)
+                  .single
+                  .group(1);
+          for (final name in ['main.dart.wasm', 'main.dart.wasm.map']) {
+            expect(debugSymbols, contains(name));
+            expect(serverOutput,
+                anyElement(contains('"name":"$name","debug_id":"$id"')));
+          }
           break;
         case 'web-legacy':
           expect(pluginOutput, isNot(anyElement(contains('main.dart.js → '))));
@@ -346,6 +358,7 @@ Future<Directory> _prepareTestApp(Directory tempDir, String platform) async {
     if (['ios-framework', 'macos-framework'].contains(platform)) '--no-debug',
     if (['ios-framework', 'macos-framework'].contains(platform)) '--no-profile',
     if (platform == 'web') '--source-maps',
+    if (platform == 'web' && !isWebLegacy) '--wasm',
     if (platform != 'web') '--split-debug-info=symbols',
     if (platform != 'web') '--obfuscate',
     if (platform != 'web')
