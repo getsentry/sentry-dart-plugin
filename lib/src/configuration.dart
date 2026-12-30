@@ -53,9 +53,6 @@ class Configuration {
   /// The Auth token, or set via env. var. SENTRY_AUTH_TOKEN
   late String? authToken;
 
-  /// sentry-cli inherits this token without exposing it in process arguments.
-  bool authTokenFromEnvironment = false;
-
   /// The url, or set via env. var. SENTRY_URL
   late String? url;
 
@@ -254,7 +251,6 @@ class Configuration {
     org = configValues.org;
     waitForProcessing = configValues.waitForProcessing ?? false;
     authToken = configValues.authToken;
-    authTokenFromEnvironment = platformEnvConfig.authToken != null;
     url = configValues.url;
     urlPrefix = configValues.urlPrefix;
     logLevel = configValues.logLevel; // or env. var. SENTRY_LOG_LEVEL

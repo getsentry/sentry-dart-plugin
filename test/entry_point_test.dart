@@ -203,7 +203,7 @@ sentry:
       expect(output.lines.first, 'Sentry release demo@2.0.0 (o/p)');
       expect(
           processes.commandLog,
-          contains('${MockCLI.name} --auth-token t releases --org o '
+          contains('${MockCLI.name} releases --org o '
               '--project p finalize demo@2.0.0'));
     });
 

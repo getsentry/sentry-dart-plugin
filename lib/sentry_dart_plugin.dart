@@ -477,7 +477,7 @@ class SentryDartPlugin {
 
     await _executeAndLog(
         'Inject debug IDs in ${_configuration.webBuildFilesFolder}', params,
-        formatWarning: warnings.duringInjection);
+        requiresAuth: false, formatWarning: warnings.duringInjection);
     return true;
   }
 
@@ -757,10 +757,12 @@ class SentryDartPlugin {
   }
 
   Future<CliOutcome> _executeAndLog(String operation, List<String> params,
-          {Future<String?> Function(String)? formatWarning,
+          {bool requiresAuth = true,
+          Future<String?> Function(String)? formatWarning,
           void Function(String)? onStdoutLine}) =>
       runCli(
           injector.get<ProcessManager>(), [_configuration.cliPath!, ...params],
+          environment: requiresAuth ? _configuration.cliEnvironment() : null,
           operation: operation,
           onStdoutLine: onStdoutLine,
           formatWarning: formatWarning);

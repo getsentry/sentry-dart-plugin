@@ -13,8 +13,7 @@ import '../utils/log.dart';
 ///
 /// For every [debugFilePaths] entry, this emits one CLI invocation equivalent to:
 ///
-///   `SENTRY_URL=<custom-url>` sentry-cli dart-symbol-map upload
-///   [--auth-token ...] [--log-level ...] --org ... --project ... [--wait]
+///   sentry-cli [--log-level ...] dart-symbol-map upload --org ... --project ...
 ///   /path-to-map /path-to-debug-file
 ///
 /// We pass the custom Sentry URL via `SENTRY_URL` instead of `--url` for
@@ -109,7 +108,7 @@ class DartSymbolMapUploader {
         ];
 
         final outcome = await runCli(processManager, [cliPath, ...args],
-            environment: _environmentForDartSymbolMapUpload(config),
+            environment: config.cliEnvironment(includeUrl: true),
             operation:
                 'Upload Dart obfuscation map ${_basename(symbolMapPath)} for ${_basename(debugFilePath)}');
         counts.update(outcome, (count) => count + 1, ifAbsent: () => 1);
@@ -135,16 +134,6 @@ class DartSymbolMapUploader {
   static String _basename(String path) => path
       .split(RegExp(r'[/\\]'))
       .lastWhere((part) => part.isNotEmpty, orElse: () => path);
-
-  static Map<String, String>? _environmentForDartSymbolMapUpload(
-    Configuration config,
-  ) {
-    final url = config.url;
-    if (url == null || url.isEmpty) {
-      return null;
-    }
-    return <String, String>{'SENTRY_URL': url};
-  }
 
   /// Returns the debug id for the given [debugFilePath] by invoking:
   ///   sentry-cli debug-files check --json /debug_file_path

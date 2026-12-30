@@ -50,12 +50,17 @@ void main() {
       expect(
         pm.commandLog[1],
         equals(
-          'mock-cli --auth-token token --log-level debug '
+          'mock-cli --log-level debug '
           'dart-symbol-map upload --org my-org --project my-proj '
           '$map ${debugFiles[0]}',
         ),
       );
-      expect(pm.environmentLog[1], {'SENTRY_URL': 'https://example.invalid'});
+      const uploadEnvironment = {
+        'SENTRY_AUTH_TOKEN': 'token',
+        'SENTRY_URL': 'https://example.invalid',
+      };
+      expect(pm.environmentLog[0], isNull);
+      expect(pm.environmentLog[1], uploadEnvironment);
       expect(
         pm.commandLog[2],
         equals(
@@ -65,12 +70,13 @@ void main() {
       expect(
         pm.commandLog[3],
         equals(
-          'mock-cli --auth-token token --log-level debug '
+          'mock-cli --log-level debug '
           'dart-symbol-map upload --org my-org --project my-proj '
           '$map ${debugFiles[1]}',
         ),
       );
-      expect(pm.environmentLog[3], {'SENTRY_URL': 'https://example.invalid'});
+      expect(pm.environmentLog[2], isNull);
+      expect(pm.environmentLog[3], uploadEnvironment);
     });
 
     test('omits optional flags when not configured', () async {
@@ -543,6 +549,7 @@ class MockProcessManager implements ProcessManager {
       bool includeParentEnvironment = true,
       bool runInShell = false,
       ProcessStartMode mode = ProcessStartMode.normal}) async {
+    expect(includeParentEnvironment, isTrue);
     commandLog.add(command.join(' '));
     environmentLog.add(
         environment == null ? null : Map<String, String>.from(environment));
