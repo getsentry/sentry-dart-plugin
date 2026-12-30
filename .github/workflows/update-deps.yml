@@ -9,6 +9,8 @@ on:
     branches:
       - main
 
+permissions: {}
+
 jobs:
   cli:
     runs-on: ubuntu-latest
@@ -21,6 +23,9 @@ jobs:
         with:
           path: scripts/update-cli.sh
           name: CLI
+          # Sentry CLI v4 is released from getsentry/toolkit with `cli@<version>` tags.
+          pattern: '^cli@(?<version>[0-9.]+)$'
+          changelog-path: packages/cli/CHANGELOG.md
           pr-strategy: update
           changelog-entry: false
           ssh-key: ${{ secrets.CI_DEPLOY_KEY }}
