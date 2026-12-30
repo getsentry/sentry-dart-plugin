@@ -4,43 +4,43 @@ import 'package:sentry_dart_plugin/src/cli/sources.dart';
 
 import 'host_platform.dart';
 
-const _version = '4.4.0';
+const _version = '4.9.0';
 
 final currentCLISources = {
   HostPlatform.darwinArm64: CLISource(
     'sentry-darwin-arm64',
     _version,
-    'b5a9ee70d5df442947f553eb8394622e4a41cd43a5f0d9a94e3e57fe436373c9',
-    '92ec9aa3fd0735f138e9f49be6f287d8f8e0810f59274fb64819a05de417ee5e',
+    '41dc490a0a3334d8d65c3da723f0810938b860d0ea71b5b50232e48ca9c01248',
+    'bd497f96dae91de54e0693d3c5ac7f42a56100a75efddc35872b80a5cec8debc',
   ),
   HostPlatform.darwinX64: CLISource(
     'sentry-darwin-x64',
     _version,
-    'a350fa087e51bc880a3ee3876f9f3569e1d92c80da1b52b916fbeeb020e08f7b',
-    'bdfaf0594a4baca8be24f38422e46d9d4a3296989eb87b901cd5bb6c04a78afb',
+    'b95c6201b161b5080410448af68829a032e752217997262f5c99f610d15220fb',
+    'a4a224c0f90d90dcc175a29bd73a11d8f00319593d4594c2f2638e011af26bc9',
   ),
   HostPlatform.linuxArm64: CLISource(
     'sentry-linux-arm64',
     _version,
-    '33744dd19533772b97a6835fc941b515ad711790ba4b962f84d77c664b73c480',
-    '101ed9d8590d00fa22d244d51215bc153c77236858e9db9d9cbf74946a5f8c1e',
+    'f498e05a895890ba67e400fac35d41c7e895154161d0093cc4b9a0c3051276b7',
+    'b2e0fee40fa6ce24ffca3d43e6479a35ecdb0f66014beabdd4359b123780a34a',
   ),
   HostPlatform.linuxX64: CLISource(
     'sentry-linux-x64',
     _version,
-    '61fddbcc2d2bedb948635f256beb163772ca2c4538ec43dfe9ea3662b1af87f9',
-    '504c8d09fcb59522a8d653eabe223bc45142cad5c899c8ff93eb554587198fa9',
+    'afaff422db22e0f2a47a823bbfd3645916bd1a7f3255bf974e3c3e94b0c98b1e',
+    'a4bdf23214d962df0989ca28d7b0df44bc7f26f93f687595e5235788646cccc8',
   ),
   HostPlatform.windowsArm64: CLISource(
     'sentry-windows-arm64.exe',
     _version,
-    'db690b920ead3f6cd5c31702578b51825895640f12c08b3c69140b8cba44d2a0',
-    '923a783eb26896f0a5a80a2146a4a307f7c6086a71950b43fb0f680c621c0a4f',
+    '77c2a3ef0ba1f2cc10bd9d873f6a81718264f66f7e7f6c3fac8bbffcd4b8f9b5',
+    '7350464300cd55b897d94f379e3abc3e981db80ce735aeff71e4a70f916ead6d',
   ),
   HostPlatform.windowsX64: CLISource(
     'sentry-windows-x64.exe',
     _version,
-    '2b675e92625078bb77a58e93b4ad4912235682f7d4655d90cf14a6bebe2f48d9',
-    'a6f05ccebeaf3f66718d12679014030f38af455fd8b25a684094c9ac2a9f3023',
+    '6be7121135fd5a4403689cf9a885121eb092b451d096de9f6e528d1b6a5c66e0',
+    '163136fb615238c77f3e21145c9602a311fb8981e86c305de8d074cfea3a9ae3',
   ),
 };

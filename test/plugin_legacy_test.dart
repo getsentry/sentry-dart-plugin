@@ -108,6 +108,26 @@ void main() {
           ]);
         });
 
+        test('excludes stamped Wasm modules from direct legacy uploads',
+            () async {
+          final web = fs.directory('build/web')..createSync(recursive: true);
+          web.childFile('main.dart.js').writeAsStringSync('app();');
+          web.childFile('main.dart.wasm').writeAsBytesSync([0, 97, 115, 109]);
+          web
+              .childFile('main.dart.wasm.map')
+              .writeAsStringSync('{"version":3}');
+          final commands = await runWith('1.0.0', '''
+            upload_debug_symbols: false
+            upload_source_maps: true
+            upload_sources: false
+            legacy_web_symbolication: true
+            ignore_web_source_paths: [main.dart.wasm.map]
+          ''');
+          final upload = commands
+              .singleWhere((command) => command.contains('sourcemap upload'));
+          expect(upload, contains('--ignore *.wasm'));
+        });
+
         test('fails without args and pubspec', () async {
           final exitCode = await plugin.run([]);
           expect(exitCode, 1);
@@ -207,7 +227,7 @@ void main() {
             const ll = '';
             expect(commandLog, [
               '$cli release create $release$ll $orgAndProject',
-              '$cli sourcemap upload $buildDir/web --release $release --no-rewrite --no-wait$ll $orgAndProject',
+              '$cli sourcemap upload $buildDir/web --release $release --no-rewrite --no-wait$ll $orgAndProject --ignore *.wasm',
               '$cli release set-commits $release$ll $orgAndProject --auto',
               '$cli release finalize $release$ll $orgAndProject'
             ]);
@@ -228,7 +248,7 @@ void main() {
             const ll = '';
             expect(commandLog, [
               '$cli release create $configRelease$ll $orgAndProject',
-              '$cli sourcemap upload $buildDir/web --release $configRelease --no-rewrite --no-wait$ll $orgAndProject',
+              '$cli sourcemap upload $buildDir/web --release $configRelease --no-rewrite --no-wait$ll $orgAndProject --ignore *.wasm',
               '$cli release set-commits $configRelease$ll $orgAndProject --auto',
               '$cli release finalize $configRelease$ll $orgAndProject'
             ]);
@@ -251,7 +271,7 @@ void main() {
             const ll = '';
             expect(commandLog, [
               '$cli release create $release$ll $orgAndProject',
-              '$cli sourcemap upload $buildDir/web --release $release --no-rewrite --dist $build --no-wait$ll $orgAndProject',
+              '$cli sourcemap upload $buildDir/web --release $release --no-rewrite --dist $build --no-wait$ll $orgAndProject --ignore *.wasm',
               '$cli release set-commits $release$ll $orgAndProject --auto',
               '$cli release finalize $release$ll $orgAndProject'
             ]);
@@ -273,7 +293,7 @@ void main() {
             const ll = '';
             expect(commandLog, [
               '$cli release create $configRelease$ll $orgAndProject',
-              '$cli sourcemap upload $buildDir/web --release $configRelease --no-rewrite --dist $build --no-wait$ll $orgAndProject',
+              '$cli sourcemap upload $buildDir/web --release $configRelease --no-rewrite --dist $build --no-wait$ll $orgAndProject --ignore *.wasm',
               '$cli release set-commits $configRelease$ll $orgAndProject --auto',
               '$cli release finalize $configRelease$ll $orgAndProject'
             ]);
@@ -295,7 +315,7 @@ void main() {
             const ll = '';
             expect(commandLog, [
               '$cli release create $release$ll $orgAndProject',
-              '$cli sourcemap upload $buildDir/web --release $release --no-rewrite --dist $configDist --no-wait$ll $orgAndProject',
+              '$cli sourcemap upload $buildDir/web --release $release --no-rewrite --dist $configDist --no-wait$ll $orgAndProject --ignore *.wasm',
               '$cli release set-commits $release$ll $orgAndProject --auto',
               '$cli release finalize $release$ll $orgAndProject'
             ]);
@@ -320,7 +340,7 @@ void main() {
             const ll = '';
             expect(commandLog, [
               '$cli release create $release$ll $orgAndProject',
-              '$cli sourcemap upload $buildDir/web --release $release --no-rewrite --dist $configDist --no-wait$ll $orgAndProject',
+              '$cli sourcemap upload $buildDir/web --release $release --no-rewrite --dist $configDist --no-wait$ll $orgAndProject --ignore *.wasm',
               '$cli release set-commits $release$ll $orgAndProject --auto',
               '$cli release finalize $release$ll $orgAndProject'
             ]);
@@ -343,7 +363,7 @@ void main() {
             const ll = '';
             expect(commandLog, [
               '$cli release create $configRelease$ll $orgAndProject',
-              '$cli sourcemap upload $buildDir/web --release $configRelease --no-rewrite --dist $configDist --no-wait$ll $orgAndProject',
+              '$cli sourcemap upload $buildDir/web --release $configRelease --no-rewrite --dist $configDist --no-wait$ll $orgAndProject --ignore *.wasm',
               '$cli release set-commits $configRelease$ll $orgAndProject --auto',
               '$cli release finalize $configRelease$ll $orgAndProject'
             ]);
@@ -369,7 +389,7 @@ void main() {
             const ll = '';
             expect(commandLog, [
               '$cli release create $configRelease$ll $orgAndProject',
-              '$cli sourcemap upload $buildDir/web --release $configRelease --no-rewrite --dist $configDist --no-wait --url-prefix ~/app/$ll $orgAndProject',
+              '$cli sourcemap upload $buildDir/web --release $configRelease --no-rewrite --dist $configDist --no-wait --url-prefix ~/app/$ll $orgAndProject --ignore *.wasm',
               '$cli release set-commits $configRelease$ll $orgAndProject --auto',
               '$cli release finalize $configRelease$ll $orgAndProject'
             ]);

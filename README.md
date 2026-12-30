@@ -10,6 +10,12 @@ A Dart Build Plugin that uploads debug symbols for Android, iOS/macOS and source
 
 Please refer to [Sentry Dart Plugin's documentation page](https://docs.sentry.io/platforms/dart/guides/flutter/debug-symbols/).
 
+### Flutter WebAssembly
+
+Build with `flutter build web --wasm --source-maps` and run `dart run sentry_dart_plugin` with `upload_source_maps: true` before deployment. Deploy the updated `main.dart.wasm` and `main.dart.mjs` together. The plugin registers the Wasm build ID in the loader so the SDK can match stack frames to the uploaded map.
+
+Use the bundled Sentry CLI or version 4.9.0 or later. For function names, add `--no-strip-wasm` to the build command. Stripped builds still provide file names and line numbers.
+
 ## Command-line options
 
 Run `dart run sentry_dart_plugin --help` to list the options and configuration keys, or `--version` to print the plugin version. Neither needs a configured project or network access.

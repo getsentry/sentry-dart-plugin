@@ -171,6 +171,88 @@ void main() {
               isEmpty);
         });
 
+        group('Flutter Wasm', () {
+          const id = '846271d5-c3b9-4435-b3b7-c268c8f59e6b';
+          const config = '''
+            upload_debug_symbols: false
+            upload_sources: true
+            upload_source_maps: true
+          ''';
+          late File loader;
+          late File wasm;
+
+          setUp(() {
+            final web = fs.directory('build/web');
+            wasm = web.childFile('main.dart.wasm')
+              ..writeAsBytesSync([0, 97, 115, 109]);
+            web
+                .childFile('main.dart.wasm.map')
+                .writeAsStringSync('{"version":3}');
+            loader = web.childFile('main.dart.mjs')
+              ..writeAsStringSync('export {};');
+            pm.stdoutFor = (command) => command.contains('check')
+                ? '{"objects":[{"debugId":"$id"}]}'
+                : '';
+          });
+
+          test(
+              'registers the injected ID once and stages both files without JS',
+              () async {
+            fs.file('build/web/file.js').deleteSync();
+            fs.file('build/web/file.js.map').deleteSync();
+            var uploads = 0;
+            pm.onStart = (command) {
+              if (command.contains('upload') && command.contains('sourcemap')) {
+                final dir = fs.directory(command[3] as String);
+                expect(dir.childFile('main.dart.wasm').readAsBytesSync(),
+                    wasm.readAsBytesSync());
+                expect(dir.childFile('main.dart.wasm.map').readAsStringSync(),
+                    '{"version":3}');
+                uploads++;
+              }
+            };
+
+            final commands = (await runWith('1.0.0', config)).toList();
+            expect(
+                commands,
+                containsAllInOrder([
+                  '$cli sourcemap inject build/web',
+                  '$cli debug-files check --json ${wasm.path}',
+                ]));
+            final registered = loader.readAsStringSync();
+            expect(registered, startsWith('export {};'));
+            expect(registered,
+                contains('globalThis._sentryDartWasmDebugId = "$id"'));
+            expect(await plugin.run([]), 0);
+            expect(loader.readAsStringSync(), registered);
+            expect(uploads, 2);
+          });
+
+          test('preserves JS uploads when the Wasm map is ignored', () async {
+            final commands = await runWith('1.0.0', '''
+              upload_debug_symbols: false
+              upload_source_maps: true
+              upload_sources: false
+              ignore_web_source_paths: [main*.wasm.map]
+            ''');
+            for (final operation in ['inject', 'upload']) {
+              final command = commands
+                  .singleWhere((c) => c.contains('sourcemap $operation'));
+              expect(command, contains('--ignore main.dart.wasm'));
+            }
+            expect(
+                commands.any((c) => c.contains('debug-files check')), isFalse);
+            expect(loader.readAsStringSync(), 'export {};');
+          });
+
+          test('does not inject malformed identifiers into executable code',
+              () async {
+            pm.stdoutFor = (_) => '{"objects":[{"debugId":"not-a-uuid"}]}';
+            await runWith('1.0.0', config);
+            expect(loader.readAsStringSync(), 'export {};');
+          });
+        });
+
         test('ignores sourcemaps upload if no js files found', () async {
           const version = '1.0.0';
           final config = '''
