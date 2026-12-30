@@ -79,6 +79,7 @@ void main() {
       expect(sut.authToken, 'env-token');
       expect(sut.url, 'https://env.example.com');
       expect(sut.baseArgs(), ['--url', 'https://env.example.com']);
+      expect(sut.cliEnvironment(), {'SENTRY_AUTH_TOKEN': 'env-token'});
     });
 
     test('empty environment values fall back to defines and files', () {
@@ -98,8 +99,8 @@ void main() {
       expect(sut.org, 'file-org');
       expect(sut.authToken, 'arg-token');
       expect(sut.url, 'https://file.example.com');
-      expect(sut.baseArgs(),
-          ['--url', 'https://file.example.com', '--auth-token', 'arg-token']);
+      expect(sut.baseArgs(), ['--url', 'https://file.example.com']);
+      expect(sut.cliEnvironment(), {'SENTRY_AUTH_TOKEN': 'arg-token'});
     });
 
     test('environment alone supplies the required CLI settings', () {

@@ -56,6 +56,60 @@ sentry:
     errors = _Capture();
   });
 
+  for (final define in [false, true]) {
+    test(
+        'passes the ${define ? 'define' : 'file'} token only via the child environment',
+        () async {
+      final token = define ? 'define-secret' : 'fixture-secret';
+      expect(
+          await run(level: 'debug', options: [
+            if (define) 'auth_token=$token',
+            'commits=auto',
+          ]),
+          0);
+
+      final authenticated = <String>[];
+      for (var i = 0; i < processes.commandLog.length; i++) {
+        final command = processes.commandLog[i];
+        final environment = processes.environmentLog[i];
+        if (command.contains(' releases ') || command.contains(' upload ')) {
+          expect(environment, {'SENTRY_AUTH_TOKEN': token});
+          authenticated.add(command);
+        } else {
+          expect(environment, isNull);
+        }
+      }
+      expect(
+          authenticated,
+          containsAll([
+            contains(' new '),
+            contains(' set-commits '),
+            contains(' finalize '),
+            contains(' sourcemaps upload '),
+          ]));
+      final text = [...processes.commandLog, ...output.lines, ...errors.lines]
+          .join('\n');
+      expect(text, isNot(contains('--auth-token')));
+      expect(text, isNot(contains('fixture-secret')));
+      expect(text, isNot(contains('define-secret')));
+    });
+  }
+
+  test('keeps credentials out of launch errors and debug output', () async {
+    processes.handleStart = (args) async {
+      throw ProcessException(
+          args.first.toString(),
+          args.skip(1).cast<String>().toList(),
+          'cannot start with fixture-secret');
+    };
+    expect(await run(level: 'debug'), 1);
+    expect(errors.lines.single, contains('cannot start with [REDACTED]'));
+    final text =
+        [...processes.commandLog, ...output.lines, ...errors.lines].join('\n');
+    expect(text, isNot(contains('fixture-secret')));
+    expect(text, isNot(contains('--auth-token')));
+  });
+
   test('reports a missing pubspec once per run and still validates settings',
       () async {
     fs.file('pubspec.yaml').deleteSync();
