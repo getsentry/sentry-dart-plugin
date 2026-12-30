@@ -57,6 +57,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self.start_response()
 
+        if self.headers.get('Authorization') != 'Bearer env-fixture-token':
+            self.writeResponse(HTTPStatus.UNAUTHORIZED, 'text/plain', 'Unexpected token')
+            return
+
         if self.isApi('api/0/projects/{}/{}/files/difs/assemble/'.format(apiOrg, apiProject)):
             # Request body example:
             # {
@@ -80,7 +84,11 @@ class Handler(BaseHTTPRequestHandler):
             self.writeJSONFile("integration-server-assets/release.json")
         # sentry-cli 3.x creates releases via the organization endpoint.
         elif self.isApi('api/0/organizations/{}/releases/'.format(apiOrg)):
-            releaseRequests.append((self.command, json.loads(self.body)['version']))
+            release = json.loads(self.body)
+            if release.get('projects') != [apiProject]:
+                self.writeResponse(HTTPStatus.BAD_REQUEST, 'text/plain', 'Unexpected release project')
+                return
+            releaseRequests.append((self.command, release['version']))
             self.writeJSONFile("integration-server-assets/release.json")
         elif self.isApi('/api/0/organizations/{}/releases/{{release}}/deploys/'.format(apiOrg)):
             self.writeJSONFile("integration-server-assets/deploy.json")
@@ -97,6 +105,9 @@ class Handler(BaseHTTPRequestHandler):
         elif self.isApi('api/0/organizations/{}/chunk-upload/'.format(apiOrg)):
             self.writeJSON('{ }')
         elif self.isApi('/api/0/organizations/{}/artifactbundle/assemble/'.format(apiOrg)):
+            if json.loads(self.body).get('projects') != [apiProject]:
+                self.writeResponse(HTTPStatus.BAD_REQUEST, 'text/plain', 'Unexpected upload project')
+                return
             self.writeJSON('{"state":"created","missingChunks":[]}')
         else:
             self.writeNoApiMatchesError()

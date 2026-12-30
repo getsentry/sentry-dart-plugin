@@ -3,7 +3,10 @@ import '../configuration.dart';
 extension SentryCliArgs on Configuration {
   List<String> baseArgs({bool includeUrl = true}) => [
         if (includeUrl && url != null) ...['--url', url!],
-        if (authToken != null) ...['--auth-token', authToken!],
+        if (!authTokenFromEnvironment && authToken != null) ...[
+          '--auth-token',
+          authToken!,
+        ],
         if (logLevel != null) ...['--log-level', logLevel!],
       ];
 

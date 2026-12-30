@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:file/file.dart' show FileSystem;
 import 'package:file/memory.dart';
 import 'package:process/process.dart';
-import 'package:sentry_dart_plugin/sentry_dart_plugin.dart';
 import 'package:sentry_dart_plugin/src/cli/host_platform.dart';
 import 'package:sentry_dart_plugin/src/cli/setup.dart';
 import 'package:sentry_dart_plugin/src/utils/injector.dart';
@@ -11,9 +10,10 @@ import 'package:sentry_dart_plugin/src/version.dart';
 import 'package:test/test.dart';
 
 import 'plugin_test.dart' show MockCLI, MockProcessManager;
+import 'utils/test_plugin.dart';
 
 void main() {
-  final plugin = SentryDartPlugin();
+  final plugin = createTestPlugin();
   late MemoryFileSystem fs;
   late MockProcessManager processes;
   late _CountingCLI cliSetup;

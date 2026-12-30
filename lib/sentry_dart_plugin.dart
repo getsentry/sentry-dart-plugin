@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io' show Platform, stdout;
+import 'dart:io' show stdout;
 
 import 'src/cli/run.dart';
 
@@ -61,10 +61,8 @@ class SentryDartPlugin {
 
       final release = _configuration.effectiveRelease!;
       final dist = _configuration.effectiveDist;
-      final org = _configuration.org ?? Platform.environment['SENTRY_ORG'];
-      final project =
-          _configuration.project ?? Platform.environment['SENTRY_PROJECT'];
-      Log.current.result('Sentry release $release ($org/$project)');
+      Log.current.result('Sentry release $release '
+          '(${_configuration.org}/${_configuration.project})');
 
       if (_configuration.uploadDebugSymbols) {
         await _executeCliForDebugSymbols();

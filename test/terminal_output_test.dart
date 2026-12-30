@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:file/file.dart';
 import 'package:file/memory.dart';
 import 'package:process/process.dart';
-import 'package:sentry_dart_plugin/sentry_dart_plugin.dart';
 import 'package:sentry_dart_plugin/src/cli/setup.dart';
 import 'package:sentry_dart_plugin/src/utils/injector.dart';
 import 'package:sentry_dart_plugin/src/v4_notices.dart';
@@ -13,11 +12,12 @@ import 'package:test/test.dart';
 import 'dart_symbol_map_uploader_test.dart' as child;
 import 'plugin_test.dart' show MockCLI;
 import 'utils/build_output_fixtures.dart';
+import 'utils/test_plugin.dart';
 
 void main() {
   const hint =
       'For more detail, set SENTRY_LOG_LEVEL=debug and rerun the same command.';
-  final plugin = SentryDartPlugin();
+  final plugin = createTestPlugin();
   late FileSystem fs;
   late child.MockProcessManager processes;
   late _Capture output;
