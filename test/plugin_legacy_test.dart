@@ -8,16 +8,16 @@ import 'package:sentry_dart_plugin/src/cli/host_platform.dart';
 import 'package:sentry_dart_plugin/src/cli/setup.dart';
 import 'package:test/test.dart';
 
-import 'package:sentry_dart_plugin/sentry_dart_plugin.dart';
 import 'package:sentry_dart_plugin/src/utils/injector.dart';
 
 import 'utils/config_file_type.dart';
 import 'utils/config_formatter.dart';
 import 'utils/config_writer.dart';
+import 'utils/test_plugin.dart';
 
 /// This file is used to test the legacy symbolication for web
 void main() {
-  final plugin = SentryDartPlugin();
+  final plugin = createTestPlugin();
   late ConfigWriter configWriter;
   late MockProcessManager pm;
   late FileSystem fs;

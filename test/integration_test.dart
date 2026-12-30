@@ -131,6 +131,16 @@ void main() async {
       }
       expect(pluginOutput,
           contains('Sentry release $release (sentry-sdks/sentry-dart-plugin)'));
+      expect(
+          pluginOutput,
+          containsAll([
+            '  org = "sentry-sdks" (env SENTRY_ORG)',
+            '  project = "sentry-dart-plugin" (env SENTRY_PROJECT)',
+            '  url = "$serverUri" (env SENTRY_URL)',
+            '  auth_token = [REDACTED] (env SENTRY_AUTH_TOKEN)',
+          ]));
+      expect(pluginOutput.join('\n'), isNot(contains('env-fixture-token')));
+      expect(pluginOutput.join('\n'), isNot(contains('file-fixture-token')));
       // Creation, finalization and every other request for a release.
       final requests = releaseRequests(serverOutput);
       expect(requests, containsAll(['POST $release', 'PUT $release']));
@@ -244,13 +254,14 @@ void main() async {
 ///
 /// Returns [_CommandResult] with exitCode and stdout as a single sting
 Future<Iterable<String>> _exec(String executable, List<String> arguments,
-    {String? cwd}) async {
+    {String? cwd, Map<String, String>? environment}) async {
   print(
       'executing "$executable ${arguments.join(' ')}"${cwd != null ? ' in $cwd' : ''}');
   final process = await Process.start(
     executable,
     arguments,
     workingDirectory: cwd,
+    environment: environment,
     runInShell: true,
   );
 
@@ -274,9 +285,17 @@ Future<Iterable<String>> _runPlugin(Directory cwd) => _exec(
       [
         'run',
         'sentry_dart_plugin',
-        '--sentry-define=url=$serverUri',
+        '--sentry-define=url=$serverUri/wrong',
       ],
       cwd: cwd.path,
+      // Exercise conflicting settings without inheriting real CI credentials.
+      environment: {
+        'SENTRY_URL': serverUri,
+        'SENTRY_ORG': 'sentry-sdks',
+        'SENTRY_PROJECT': 'sentry-dart-plugin',
+        'SENTRY_AUTH_TOKEN': 'env-fixture-token',
+        'SENTRY_LOG_LEVEL': 'debug',
+      },
     );
 
 Future<void> _waitForServerReady(
@@ -310,20 +329,6 @@ final _flutterVersionInfo =
 Future<Directory> _prepareTestApp(Directory tempDir, String platform) async {
   final appDir = Directory('${tempDir.path}/$appName-$platform');
   final pubspecFile = File('${appDir.path}/pubspec.yaml');
-  Directory('${appDir.path}/build/web').createSync(recursive: true);
-  File('${appDir.path}/build/web/main.dart.js')
-      .writeAsStringSync('''//# sourceMappingURL=main.dart.js.map
-''');
-  File('${appDir.path}/build/web/main.dart.js.map').writeAsStringSync('''{
-  "version": 3,
-  "sources": ["../lib/src/main.dart"],
-  "names": ["Celebrate", "ReactDOM", "render", "document", "getElementById"],
-  "mappings": "AAAA,MAAMA,SAAS,GAAG,MAAM;AACtB,sBAAO,oFAAP;AACD,CAFD;;AAIAC,QAAQ,CAACC,MAAT,eACE,oBAAC,SAAD,OADF,EAEEC,QAAQ,CAACC,cAAT,CAAwB,MAAxB,CAFF",
-  "sourcesContent": [
-    "const Celebrate = () => {\n  return <p>It's working! 🎉🎉🎉</p>;\n};\n\nReactDOM.render(\n  <Celebrate />,\n  document.getElementById('root'),\n);"
-  ]
-}''');
-
   bool isWebLegacy = platform == 'web-legacy';
   if (isWebLegacy) {
     platform = 'web';
@@ -350,10 +355,25 @@ Future<Directory> _prepareTestApp(Directory tempDir, String platform) async {
       '--extra-gen-snapshot-options=--save-obfuscation-map=obfuscation.map.json',
   ];
 
-  // In order to not run the build on every test execution, we store a hash.
+  final sentryConfig = '''
+sentry:
+  upload_debug_symbols: true
+  upload_sources: true
+  upload_source_maps: ${platform == 'web'}
+  auth_token: file-fixture-token
+  project: file-project
+  org: file-org
+  log_level: debug
+  commits: false
+  legacy_web_symbolication: ${isWebLegacy ? true : false}
+  dart_symbol_map_path: obfuscation.map.json
+''';
+
+  // The cached app includes its pubspec, so invalidate it when the fixture changes.
   final hashFile = File('${appDir.path}/.hash');
   final hash = md5
-      .convert(utf8.encode(await _flutterVersionInfo + buildArgs.toString()))
+      .convert(utf8.encode(
+          await _flutterVersionInfo + buildArgs.toString() + sentryConfig))
       .toString();
 
   if (await hashFile.exists()) {
@@ -376,21 +396,7 @@ Future<Directory> _prepareTestApp(Directory tempDir, String platform) async {
     pubspec = pubspec.replaceFirst('version: 1.0.0+1', 'version: 1.0.0');
     pubspec = pubspec.replaceFirst('dev_dependencies:',
         'dev_dependencies:\n  sentry_dart_plugin:\n    path: ../../');
-    pubspec = '''
-$pubspec
-sentry:
-  upload_debug_symbols: true
-  upload_sources: true
-  upload_source_maps: ${platform == 'web'}
-  auth_token: auth-token
-  project: sentry-dart-plugin
-  org: sentry-sdks
-  log_level: debug
-  commits: false
-  legacy_web_symbolication: ${isWebLegacy ? true : false}
-  dart_symbol_map_path: obfuscation.map.json
-''';
-    await pubspecFile.writeAsString(pubspec);
+    await pubspecFile.writeAsString('$pubspec\n$sentryConfig');
 
     // Store the hash so that we don't need to rebuild the app.
     await hashFile.writeAsString(hash);

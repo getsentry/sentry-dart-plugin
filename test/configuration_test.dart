@@ -4,6 +4,7 @@ import 'package:sentry_dart_plugin/src/configuration.dart';
 import 'package:sentry_dart_plugin/src/configuration_values.dart';
 import 'package:sentry_dart_plugin/src/utils/injector.dart';
 import 'package:sentry_dart_plugin/src/utils/log.dart';
+import 'package:sentry_dart_plugin/src/utils/sentry_cli_args.dart';
 import 'package:sentry_dart_plugin/src/v4_notices.dart';
 import 'package:test/test.dart';
 
@@ -54,7 +55,66 @@ void main() {
       expect(sut.proguardUuid, 'proguardUuid-platformEnv-config');
     });
 
-    // env config
+    ConfigurationValues destination(String source) => ConfigurationValues(
+          project: '$source-project',
+          org: '$source-org',
+          authToken: '$source-token',
+          url: 'https://$source.example.com',
+        );
+
+    test('environment overrides CLI and file destinations and tokens', () {
+      final sut = fixture.getSut(
+        platformEnvConfig: ConfigurationValues.fromPlatformEnvironment({
+          'SENTRY_PROJECT': 'env-project',
+          'SENTRY_ORG': 'env-org',
+          'SENTRY_AUTH_TOKEN': 'env-token',
+          'SENTRY_URL': 'https://env.example.com',
+        }),
+        argsConfig: destination('arg'),
+        fileConfig: destination('file'),
+      );
+
+      expect(sut.project, 'env-project');
+      expect(sut.org, 'env-org');
+      expect(sut.authToken, 'env-token');
+      expect(sut.url, 'https://env.example.com');
+      expect(sut.baseArgs(), ['--url', 'https://env.example.com']);
+    });
+
+    test('empty environment values fall back to defines and files', () {
+      final sut = fixture.getSut(
+        platformEnvConfig: ConfigurationValues.fromPlatformEnvironment({
+          'SENTRY_PROJECT': '',
+          'SENTRY_ORG': '',
+          'SENTRY_AUTH_TOKEN': '',
+          'SENTRY_URL': '',
+        }),
+        argsConfig:
+            ConfigurationValues(project: 'arg-project', authToken: 'arg-token'),
+        fileConfig: destination('file'),
+      );
+
+      expect(sut.project, 'arg-project');
+      expect(sut.org, 'file-org');
+      expect(sut.authToken, 'arg-token');
+      expect(sut.url, 'https://file.example.com');
+      expect(sut.baseArgs(),
+          ['--url', 'https://file.example.com', '--auth-token', 'arg-token']);
+    });
+
+    test('environment alone supplies the required CLI settings', () {
+      final sut = fixture.getSut(
+        platformEnvConfig: ConfigurationValues.fromPlatformEnvironment({
+          'SENTRY_PROJECT': 'env-project',
+          'SENTRY_ORG': 'env-org',
+          'SENTRY_AUTH_TOKEN': 'env-token',
+        }),
+        argsConfig: ConfigurationValues(),
+        fileConfig: ConfigurationValues(),
+      );
+
+      expect(sut.validateConfigValues(), isTrue);
+    });
 
     test("takes values from args config", () {
       final platformEnvConfig = ConfigurationValues();

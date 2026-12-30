@@ -17,6 +17,11 @@ import 'utils/log.dart';
 import 'v4_notices.dart';
 
 class Configuration {
+  Configuration({Map<String, String>? environment})
+      : _environment = environment ?? Platform.environment;
+
+  final Map<String, String> _environment;
+
   static const String defaultSymbolsFolder = '.';
 
   late final FileSystem _fs = injector.get<FileSystem>();
@@ -47,6 +52,9 @@ class Configuration {
 
   /// The Auth token, or set via env. var. SENTRY_AUTH_TOKEN
   late String? authToken;
+
+  /// sentry-cli inherits this token without exposing it in process arguments.
+  bool authTokenFromEnvironment = false;
 
   /// The url, or set via env. var. SENTRY_URL
   late String? url;
@@ -165,13 +173,11 @@ class Configuration {
       argsConfig: argsConfig,
       fileConfig: ConfigurationValues.fromReader(
           ConfigReader(pubspec: pubspec, sources: diagnostics.fileSources)),
-      platformEnvConfig: ConfigurationValues.fromPlatformEnvironment(
-        Platform.environment,
-      ),
+      platformEnvConfig:
+          ConfigurationValues.fromPlatformEnvironment(_environment),
     );
 
-    Log.current.configure(
-        logLevel, authToken ?? Platform.environment['SENTRY_AUTH_TOKEN']);
+    Log.current.configure(logLevel, authToken);
     await detectRelease();
     if (Log.current.verbose) _logResolved(diagnostics);
   }
@@ -244,11 +250,12 @@ class Configuration {
     proguardUuid = configValues.proguardUuid;
     proguardMappingPath = configValues.proguardMappingPath;
 
-    project = configValues.project; // or env. var. SENTRY_PROJECT
-    org = configValues.org; // or env. var. SENTRY_ORG
+    project = configValues.project;
+    org = configValues.org;
     waitForProcessing = configValues.waitForProcessing ?? false;
-    authToken = configValues.authToken; // or env. var. SENTRY_AUTH_TOKEN
-    url = configValues.url; // or env. var. SENTRY_URL
+    authToken = configValues.authToken;
+    authTokenFromEnvironment = platformEnvConfig.authToken != null;
+    url = configValues.url;
     urlPrefix = configValues.urlPrefix;
     logLevel = configValues.logLevel; // or env. var. SENTRY_LOG_LEVEL
     binDir = configValues.binDir ?? '.dart_tool/pub/bin/sentry_dart_plugin';
@@ -384,7 +391,6 @@ class Configuration {
   }
 
   void _logResolved(ConfigurationLog diagnostics) {
-    final env = Platform.environment;
     final detected = _detectedApp == null ? null : 'build outputs';
     final distConfigured = dist?.isNotEmpty ?? false;
     final fallbackSources = <String, String>{
@@ -402,13 +408,6 @@ class Configuration {
             ? 'derived from version'
             : detected ?? 'derived from version',
     };
-    Object? cliSetting(String key, String? configured, String variable) {
-      if (configured != null) return configured;
-      if (env[variable] != null) {
-        fallbackSources[key] = 'env $variable';
-      }
-      return env[variable];
-    }
 
     if (release?.isEmpty == true && releaseProblem == null) {
       diagnostics.selected('release', fallbackSources['release']!);
@@ -421,10 +420,10 @@ class Configuration {
       'version': version,
       'release': effectiveRelease,
       'dist': effectiveDist,
-      'org': cliSetting('org', org, 'SENTRY_ORG'),
-      'project': cliSetting('project', project, 'SENTRY_PROJECT'),
-      'auth_token': cliSetting('auth_token', authToken, 'SENTRY_AUTH_TOKEN'),
-      'url': cliSetting('url', url, 'SENTRY_URL'),
+      'org': org,
+      'project': project,
+      'auth_token': authToken,
+      'url': url,
       'upload_debug_symbols': uploadDebugSymbols,
       'upload_source_maps': uploadSourceMaps,
       'upload_sources': uploadSources,
@@ -450,20 +449,18 @@ class Configuration {
   /// Validates the configuration values and log an error if required fields
   /// are missing. Starts no process and downloads nothing.
   bool validateConfigValues() {
-    final environments = Platform.environment;
-
     var successful = true;
-    if ((project ?? environments['SENTRY_PROJECT'] ?? '').trim().isEmpty) {
+    if ((project ?? '').trim().isEmpty) {
       Log.current.error(
           'Project is empty, check \'project\' at pubspec.yaml or SENTRY_PROJECT env. var.');
       successful = false;
     }
-    if ((org ?? environments['SENTRY_ORG'] ?? '').trim().isEmpty) {
+    if ((org ?? '').trim().isEmpty) {
       Log.current.error(
           'Organization is empty, check \'org\' at pubspec.yaml or SENTRY_ORG env. var.');
       successful = false;
     }
-    if ((authToken ?? environments['SENTRY_AUTH_TOKEN'] ?? '').trim().isEmpty) {
+    if ((authToken ?? '').trim().isEmpty) {
       Log.current.error(
           'Auth Token is empty, check \'auth_token\' at pubspec.yaml or SENTRY_AUTH_TOKEN env. var.');
       successful = false;

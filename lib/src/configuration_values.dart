@@ -192,32 +192,21 @@ class ConfigurationValues {
   factory ConfigurationValues.fromPlatformEnvironment(
     Map<String, String> environment,
   ) {
-    String? envRelease = environment['SENTRY_RELEASE'];
-    if (envRelease?.isEmpty ?? false) {
-      envRelease = null;
+    String? read(String key) {
+      final value = environment[key];
+      return value == null || value.isEmpty ? null : value;
     }
-    String? envDist = environment['SENTRY_DIST'];
-    if (envDist?.isEmpty ?? false) {
-      envDist = null;
-    }
-    String? envSentryCliCdnUrl = environment['SENTRYCLI_CDNURL'];
-    if (envSentryCliCdnUrl?.isEmpty ?? false) {
-      envSentryCliCdnUrl = null;
-    }
-    String? envLogLevel = environment['SENTRY_LOG_LEVEL'];
-    if (envLogLevel?.isEmpty ?? false) {
-      envLogLevel = null;
-    }
-    String? envProguardUuid = environment['SENTRY_PROGUARD_UUID'];
-    if (envProguardUuid?.isEmpty ?? false) {
-      envProguardUuid = null;
-    }
+
     return ConfigurationValues(
-      release: envRelease,
-      dist: envDist,
-      sentryCliCdnUrl: envSentryCliCdnUrl,
-      logLevel: envLogLevel,
-      proguardUuid: envProguardUuid,
+      project: read('SENTRY_PROJECT'),
+      org: read('SENTRY_ORG'),
+      authToken: read('SENTRY_AUTH_TOKEN'),
+      url: read('SENTRY_URL'),
+      release: read('SENTRY_RELEASE'),
+      dist: read('SENTRY_DIST'),
+      sentryCliCdnUrl: read('SENTRYCLI_CDNURL'),
+      logLevel: read('SENTRY_LOG_LEVEL'),
+      proguardUuid: read('SENTRY_PROGUARD_UUID'),
     );
   }
 
@@ -261,10 +250,14 @@ class ConfigurationValues {
           'upload_source_maps', args.uploadSourceMaps, file.uploadSourceMaps),
       uploadSources:
           pick('upload_sources', args.uploadSources, file.uploadSources),
-      project: pick('project', args.project, file.project),
-      org: pick('org', args.org, file.org),
-      authToken: pick('auth_token', args.authToken, file.authToken),
-      url: pick('url', args.url, file.url),
+      project: pick('project', args.project, file.project,
+          env: platformEnv.project, variable: 'SENTRY_PROJECT'),
+      org: pick('org', args.org, file.org,
+          env: platformEnv.org, variable: 'SENTRY_ORG'),
+      authToken: pick('auth_token', args.authToken, file.authToken,
+          env: platformEnv.authToken, variable: 'SENTRY_AUTH_TOKEN'),
+      url: pick('url', args.url, file.url,
+          env: platformEnv.url, variable: 'SENTRY_URL'),
       urlPrefix: pick('url_prefix', args.urlPrefix, file.urlPrefix),
       waitForProcessing: pick('wait_for_processing', args.waitForProcessing,
           file.waitForProcessing),
